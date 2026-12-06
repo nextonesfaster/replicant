@@ -1,8 +1,10 @@
-use std::{collections::HashSet, error::Error, fmt};
+use std::{collections::HashSet, error::Error, fmt, hash::Hash};
 
 use regex_automata::{
+    Anchored,
     dfa::{Automaton, dense},
-    util::primitives::StateID,
+    hybrid::{self, LazyStateID},
+    util::{primitives::StateID, start},
 };
 
 /// The result of comparing the languages of two patterns.
@@ -65,6 +67,20 @@ pub enum CompareError {
         /// The configured state pair limit.
         limit: usize,
     },
+    /// A pattern compiled to a lazy DFA needed more states than its cache
+    /// could hold.
+    ///
+    /// Patterns fall back to a lazy DFA when their full DFA exceeds a
+    /// compilation size limit. Increasing
+    /// [`CompileOptions::dfa_size_limit`](crate::CompileOptions::dfa_size_limit)
+    /// raises the cache limit.
+    CacheLimitExceeded {
+        /// The pattern whose cache was exhausted.
+        side: Side,
+        /// The configured cache limit in bytes, or `None` if it was disabled
+        /// and the lazy DFA ran out of representable states instead.
+        limit: Option<usize>,
+    },
 }
 
 impl fmt::Display for CompareError {
@@ -73,24 +89,139 @@ impl fmt::Display for CompareError {
             Self::StateLimitExceeded { limit } => {
                 write!(f, "comparison exceeded the limit of {limit} state pairs")
             }
+            Self::CacheLimitExceeded { side, limit } => {
+                let side = match side {
+                    Side::Left => "left",
+                    Side::Right => "right",
+                };
+                match limit {
+                    Some(limit) => write!(
+                        f,
+                        "comparison exceeded the lazy DFA cache limit of {limit} bytes \
+                         for the {side} pattern"
+                    ),
+                    None => write!(
+                        f,
+                        "comparison exceeded the maximum number of lazy DFA states \
+                         for the {side} pattern"
+                    ),
+                }
+            }
         }
     }
 }
 
 impl Error for CompareError {}
 
-pub(crate) fn compare(
-    left_dfa: &dense::DFA<Vec<u32>>,
-    left_start: StateID,
-    right_dfa: &dense::DFA<Vec<u32>>,
-    right_start: StateID,
+/// A lazy DFA's cache filled up. Clearing it would invalidate stored states.
+pub(crate) struct Exhausted;
+
+/// A deterministic automaton that the comparison can step through.
+pub(crate) trait Walk {
+    type State: Copy + Eq + Hash;
+
+    fn start(&mut self) -> Result<Self::State, Exhausted>;
+    fn next(&mut self, state: Self::State, byte: u8) -> Result<Self::State, Exhausted>;
+    /// Whether an input ending in `state` is accepted.
+    fn accepts(&mut self, state: Self::State) -> Result<bool, Exhausted>;
+}
+
+/// A fully built DFA. Its transitions never fail.
+pub(crate) struct EagerWalk<'a> {
+    pub(crate) dfa: &'a dense::DFA<Vec<u32>>,
+    pub(crate) start: StateID,
+}
+
+impl Walk for EagerWalk<'_> {
+    type State = StateID;
+
+    fn start(&mut self) -> Result<StateID, Exhausted> {
+        Ok(self.start)
+    }
+
+    fn next(&mut self, state: StateID, byte: u8) -> Result<StateID, Exhausted> {
+        Ok(self.dfa.next_state(state, byte))
+    }
+
+    fn accepts(&mut self, state: StateID) -> Result<bool, Exhausted> {
+        // regex-automata delays acceptance by one transition. End of input is
+        // a distinct symbol, not a byte, and must be checked even for "".
+        Ok(self.dfa.is_match_state(self.dfa.next_eoi_state(state)))
+    }
+}
+
+/// A lazy DFA that builds states on demand in its own cache.
+///
+/// The DFA must be configured to give up instead of clearing its cache:
+/// clearing would invalidate the state IDs stored by the search.
+pub(crate) struct LazyWalk<'a> {
+    dfa: &'a hybrid::dfa::DFA,
+    cache: hybrid::dfa::Cache,
+}
+
+impl<'a> LazyWalk<'a> {
+    pub(crate) fn new(dfa: &'a hybrid::dfa::DFA) -> Self {
+        Self {
+            dfa,
+            cache: dfa.create_cache(),
+        }
+    }
+}
+
+impl Walk for LazyWalk<'_> {
+    type State = LazyStateID;
+
+    fn start(&mut self) -> Result<LazyStateID, Exhausted> {
+        let config = start::Config::new().anchored(Anchored::Yes);
+        // The DFA has no quit bytes and no look-behind byte is given, so the
+        // only possible failure is a full cache.
+        self.dfa
+            .start_state(&mut self.cache, &config)
+            .map_err(|_| Exhausted)
+    }
+
+    fn next(&mut self, state: LazyStateID, byte: u8) -> Result<LazyStateID, Exhausted> {
+        self.dfa
+            .next_state(&mut self.cache, state, byte)
+            .map_err(|_| Exhausted)
+    }
+
+    fn accepts(&mut self, state: LazyStateID) -> Result<bool, Exhausted> {
+        let eoi = self
+            .dfa
+            .next_eoi_state(&mut self.cache, state)
+            .map_err(|_| Exhausted)?;
+        Ok(eoi.is_match())
+    }
+}
+
+/// Explores pairs of states in breadth-first order.
+///
+/// `left_limit` and `right_limit` are the lazy cache limits reported if the
+/// corresponding walk is exhausted.
+pub(crate) fn compare<L: Walk, R: Walk>(
+    mut left_walk: L,
+    left_limit: Option<usize>,
+    mut right_walk: R,
+    right_limit: Option<usize>,
     options: &CompareOptions,
 ) -> Result<Comparison, CompareError> {
     if options.state_pair_limit == Some(0) {
         return Err(CompareError::StateLimitExceeded { limit: 0 });
     }
+    let left_exhausted = |_| CompareError::CacheLimitExceeded {
+        side: Side::Left,
+        limit: left_limit,
+    };
+    let right_exhausted = |_| CompareError::CacheLimitExceeded {
+        side: Side::Right,
+        limit: right_limit,
+    };
 
-    let start = (left_start, right_start);
+    let start = (
+        left_walk.start().map_err(left_exhausted)?,
+        right_walk.start().map_err(right_exhausted)?,
+    );
     let mut visited = HashSet::from([start]);
     let mut nodes = vec![SearchNode {
         states: start,
@@ -100,10 +231,8 @@ pub(crate) fn compare(
     let mut index = 0;
     while index < nodes.len() {
         let (left, right) = nodes[index].states;
-        // Acceptance is delayed by one transition. Only the EOI transition
-        // tells us whether a string ending at this pair distinguishes them.
-        let left_accepts = left_dfa.is_match_state(left_dfa.next_eoi_state(left));
-        let right_accepts = right_dfa.is_match_state(right_dfa.next_eoi_state(right));
+        let left_accepts = left_walk.accepts(left).map_err(left_exhausted)?;
+        let right_accepts = right_walk.accepts(right).map_err(right_exhausted)?;
         if left_accepts != right_accepts {
             return Ok(Comparison::Different(Counterexample {
                 input: reconstruct(&nodes, index),
@@ -124,8 +253,8 @@ pub(crate) fn compare(
         // distinguishing pair therefore yields the smallest shortest witness.
         for &byte in &BYTE_ORDER {
             let next = (
-                left_dfa.next_state(left, byte),
-                right_dfa.next_state(right, byte),
+                left_walk.next(left, byte).map_err(left_exhausted)?,
+                right_walk.next(right, byte).map_err(right_exhausted)?,
             );
             if visited.contains(&next) {
                 continue;
@@ -186,12 +315,12 @@ const fn byte_order() -> [u8; 256] {
     order
 }
 
-struct SearchNode {
-    states: (StateID, StateID),
+struct SearchNode<L, R> {
+    states: (L, R),
     predecessor: Option<(usize, u8)>,
 }
 
-fn reconstruct(nodes: &[SearchNode], mut index: usize) -> String {
+fn reconstruct<L, R>(nodes: &[SearchNode<L, R>], mut index: usize) -> String {
     let mut bytes = Vec::new();
     while let Some((parent, byte)) = nodes[index].predecessor {
         bytes.push(byte);
@@ -445,6 +574,139 @@ mod tests {
                     matched_by,
                 }),
                 "{left:?} vs {right:?}",
+            );
+        }
+    }
+
+    fn lazy(pattern: &str) -> Pattern {
+        // A zero determinization limit makes every pattern fall back.
+        let options = crate::CompileOptions {
+            determinize_size_limit: Some(0),
+            lazy_fallback: true,
+            ..crate::CompileOptions::default()
+        };
+        let pattern = Pattern::with_options(pattern, &options).unwrap();
+        assert!(pattern.is_lazy());
+        pattern
+    }
+
+    #[test]
+    fn lazy_and_eager_dfas_give_identical_results() {
+        for (left, right) in [
+            ("ab|ac", "a(b|c)"),
+            ("a*", "(?:aa*|)"),
+            ("(?i:a)", "[aA]"),
+            ("(?m)^a$", "a"),
+            ("(a|b)*", "[ab]*"),
+            ("(?s:.)*", "(?s:.)*"),
+            ("é|猫", "[é猫]"),
+            (r"\p{Greek}", r"[\p{Greek}]"),
+            (r"(?-u:\b)cat(?-u:\b)", "cat"),
+            ("[a&&b]", "[^\\s\\S]"),
+            ("^(ab|ac)*$", "^a(b|c)*$"),
+            ("a{40}", "a{41}"),
+            (".", "(?s:.)"),
+            (r"a\x00", "a"),
+            (r"\w", r"(?-u:\w)"),
+            ("é", "e\u{301}"),
+            ("", "a"),
+            ("foo", ".*foo.*"),
+            (r"\w+@\w+\.\w{2,10}", r"\w+@\w+\.\w{2,11}"),
+        ] {
+            let eager = (Pattern::new(left).unwrap(), Pattern::new(right).unwrap());
+            assert!(!eager.0.is_lazy() && !eager.1.is_lazy());
+            let lazy = (lazy(left), lazy(right));
+            let expected = eager.0.compare(&eager.1).unwrap();
+            for (l, r) in [(&eager.0, &lazy.1), (&lazy.0, &eager.1), (&lazy.0, &lazy.1)] {
+                assert_eq!(l.compare(r).unwrap(), expected, "{left:?} vs {right:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_dfas_find_shallow_witnesses_beyond_full_dfa_limits() {
+        // Smaller limits keep the failed full DFA builds quick.
+        let options = crate::CompileOptions {
+            dfa_size_limit: Some(1024 * 1024),
+            determinize_size_limit: Some(1024 * 1024),
+            lazy_fallback: true,
+            ..crate::CompileOptions::default()
+        };
+        let blowup = "(a|b)*a(a|b){20}";
+        for (left, right, input, matched_by) in [
+            (blowup, "c", "c", Side::Right),
+            ("x", r"y\w{100}", "x", Side::Left),
+            (
+                &format!("[a-z]{{3}}|{blowup}") as &str,
+                &format!("[a-z]{{4}}|{blowup}"),
+                "aaa",
+                Side::Left,
+            ),
+        ] {
+            let left = Pattern::with_options(left, &options).unwrap();
+            let right = Pattern::with_options(right, &options).unwrap();
+            assert!(left.is_lazy() || right.is_lazy());
+            assert_eq!(
+                left.compare(&right).unwrap(),
+                Comparison::Different(Counterexample {
+                    input: input.to_owned(),
+                    matched_by,
+                }),
+            );
+        }
+    }
+
+    #[test]
+    fn exhausting_a_lazy_cache_is_an_error() {
+        // Proving this equivalence needs every one of the ~2^21 states.
+        let options = crate::CompileOptions {
+            dfa_size_limit: Some(1024 * 1024),
+            lazy_fallback: true,
+            ..crate::CompileOptions::default()
+        };
+        let left = Pattern::with_options("(a|b)*a(a|b){20}", &options).unwrap();
+        let right = Pattern::with_options("(?:a|b)*a[ab]{20}", &options).unwrap();
+        let unlimited = CompareOptions {
+            state_pair_limit: None,
+        };
+        let error = left.compare_with_options(&right, &unlimited).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                CompareError::CacheLimitExceeded {
+                    limit: Some(1_048_576),
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(
+            error.to_string().contains("lazy DFA cache limit"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn cache_errors_identify_the_exhausted_pattern() {
+        let small = crate::CompileOptions {
+            dfa_size_limit: Some(256 * 1024),
+            lazy_fallback: true,
+            ..crate::CompileOptions::default()
+        };
+        let large = Pattern::with_options("(a|b)*a(a|b){20}", &small).unwrap();
+        // The right side's full DFA is small; only the left side is lazy.
+        let eager = Pattern::new("[ab]{21,}").unwrap();
+        assert!(large.is_lazy() && !eager.is_lazy());
+        let options = CompareOptions {
+            state_pair_limit: None,
+        };
+        for (left, right, side) in [(&large, &eager, Side::Left), (&eager, &large, Side::Right)] {
+            assert_eq!(
+                left.compare_with_options(right, &options),
+                Err(CompareError::CacheLimitExceeded {
+                    side,
+                    limit: Some(256 * 1024),
+                }),
             );
         }
     }

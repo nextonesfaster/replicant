@@ -1,20 +1,29 @@
 use std::collections::BTreeSet;
 
-use replicant_regex::{CompareError, CompareOptions, Comparison, Pattern, Side};
+use replicant_regex::{CompareError, CompareOptions, Comparison, CompileOptions, Pattern, Side};
 
 struct FinitePattern {
     source: String,
     language: BTreeSet<String>,
     compiled: Pattern,
+    /// The same expression, forced onto the lazy DFA fallback.
+    lazy: Pattern,
 }
 
 impl FinitePattern {
     fn new(source: String, language: BTreeSet<String>) -> Self {
         let compiled = Pattern::new(&source).unwrap();
+        let lazy_options = CompileOptions {
+            determinize_size_limit: Some(0),
+            lazy_fallback: true,
+            ..CompileOptions::default()
+        };
+        let lazy = Pattern::with_options(&source, &lazy_options).unwrap();
         Self {
             source,
             language,
             compiled,
+            lazy,
         }
     }
 }
@@ -107,6 +116,19 @@ fn generated_finite_languages_agree_with_set_operations() {
                 .symmetric_difference(&right.language)
                 .min_by_key(|input| witness_key(input));
             let result = left.compiled.compare(&right.compiled).unwrap();
+            for (l, r) in [
+                (&left.lazy, &right.compiled),
+                (&left.compiled, &right.lazy),
+                (&left.lazy, &right.lazy),
+            ] {
+                assert_eq!(
+                    l.compare(r).unwrap(),
+                    result,
+                    "lazy: {} vs {}",
+                    left.source,
+                    right.source
+                );
+            }
             match result {
                 Comparison::Equivalent => {
                     assert_eq!(
