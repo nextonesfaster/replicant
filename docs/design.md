@@ -27,7 +27,8 @@ configurations.
   Unicode mode disabled for those assertions, such as `(?-u:\b)`.
 - **Shortest counterexamples.** A counterexample must be accepted by exactly one
   expression. Shortest means fewest UTF-8 bytes, not fewest Unicode characters
-  or grapheme clusters. Any witness tied for shortest is acceptable. Output must
+  or grapheme clusters. Ties are broken toward readable witnesses (see below),
+  so equally short inputs prefer letters over control bytes. Output must
   escape control characters and make the empty string visible as `""`.
 - **Exact answers or explicit errors.** Equivalence must be proved by exhausting
   the reachable search space. Invalid syntax, unsupported constructs, and
@@ -64,6 +65,17 @@ and the `Side` that accepts it: `Left` is the method receiver, and `Right` is th
 other pattern. The search stores a predecessor and byte for each discovered
 state pair. Following these links reconstructs a shortest distinguishing string
 in bytes, including the empty string when it distinguishes the patterns.
+
+Successors are expanded in a fixed byte order rather than numerically:
+lowercase ASCII letters, uppercase letters, digits, space, other printable
+ASCII, non-ASCII bytes (`0x80`–`0xFF`), then `\t`, `\n`, `\r`, and finally the
+remaining control bytes and DEL. Within each group, bytes keep numeric order.
+Because BFS reaches each state pair first along the smallest path under this
+order, the returned witness is the lexicographically smallest of all shortest
+witnesses under it. Length is still the primary criterion: `vk '.' '[a-z]'`
+reports `"A"`, and a one-byte control character still beats any two-byte
+input. Ordering applies to bytes, so among non-ASCII characters it follows
+UTF-8 encoding order rather than any notion of familiarity.
 
 `Pattern::is_equivalent` delegates to the same search and returns only the
 equivalence decision. Library inputs and counterexamples are ordinary strings;

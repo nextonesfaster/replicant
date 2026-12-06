@@ -16,7 +16,9 @@ matches: right
 ```
 
 Patterns match the entire input. Counterexamples are shortest by UTF-8 byte
-length and may be empty. Quotes and control characters are escaped in the output.
+length and may be empty. Among equally short counterexamples, `vk` prefers
+readable ones: letters, then digits, space, punctuation, non-ASCII text, and
+control characters last (`vk '.' '[a-z]'` reports `"A"`, not `"\0"`). Quotes and control characters are escaped in the output.
 The supported syntax and resource limits are described in the
 [design notes](docs/design.md).
 

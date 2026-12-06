@@ -17,7 +17,10 @@ pub enum Comparison {
 /// A shortest string matched by exactly one of the compared patterns.
 ///
 /// Length is measured in UTF-8 bytes. When several strings have the same minimum
-/// length, any one of them may be returned.
+/// length, the first one under a readability order is returned: strings are
+/// compared byte by byte, preferring lowercase ASCII letters, then uppercase
+/// letters, digits, space, other printable ASCII, non-ASCII bytes, ASCII
+/// whitespace controls (`\t`, `\n`, `\r`), and finally other control bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Counterexample {
     /// The input that distinguishes the patterns. May be empty.
@@ -115,7 +118,11 @@ pub(crate) fn compare(
         // Patterns can only accept valid UTF-8, so invalid byte strings
         // cannot distinguish them. Byte transitions still cover every
         // possible UTF-8 string, including multibyte characters.
-        for byte in u8::MIN..=u8::MAX {
+        //
+        // Expanding successors in a fixed order makes BFS discover each pair
+        // first through the smallest path under that order. The first
+        // distinguishing pair therefore yields the smallest shortest witness.
+        for &byte in &BYTE_ORDER {
             let next = (
                 left_dfa.next_state(left, byte),
                 right_dfa.next_state(right, byte),
@@ -138,6 +145,45 @@ pub(crate) fn compare(
     }
 
     Ok(Comparison::Equivalent)
+}
+
+/// Every byte, most readable first. Ties between equally short witnesses are
+/// broken lexicographically by position in this order.
+const BYTE_ORDER: [u8; 256] = byte_order();
+
+const fn byte_order() -> [u8; 256] {
+    const fn is_readable_control(byte: u8) -> bool {
+        matches!(byte, b'\t' | b'\n' | b'\r')
+    }
+    const fn class(byte: u8) -> u8 {
+        match byte {
+            b'a'..=b'z' => 0,
+            b'A'..=b'Z' => 1,
+            b'0'..=b'9' => 2,
+            b' ' => 3,
+            b'!'..=b'~' => 4,
+            0x80..=0xFF => 5,
+            _ if is_readable_control(byte) => 6,
+            _ => 7,
+        }
+    }
+
+    let mut order = [0; 256];
+    let mut next = 0;
+    let mut wanted = 0;
+    while wanted <= 7 {
+        let mut byte = 0;
+        while byte <= 255 {
+            if class(byte as u8) == wanted {
+                order[next] = byte as u8;
+                next += 1;
+            }
+            byte += 1;
+        }
+        wanted += 1;
+    }
+    assert!(next == 256);
+    order
 }
 
 struct SearchNode {
@@ -364,6 +410,43 @@ mod tests {
                 matched_by: Side::Left,
             }),
         );
+    }
+
+    #[test]
+    fn byte_order_is_a_permutation() {
+        let mut seen = [false; 256];
+        for byte in BYTE_ORDER {
+            assert!(!seen[usize::from(byte)], "{byte:#04x} appears twice");
+            seen[usize::from(byte)] = true;
+        }
+        assert_eq!(&BYTE_ORDER[..3], b"abc");
+        assert_eq!(BYTE_ORDER[255], 0x7F);
+    }
+
+    #[test]
+    fn ties_prefer_readable_witnesses() {
+        for (left, right, input, matched_by) in [
+            (".", "[a-z]", "A", Side::Left),
+            (".", "[^a]", "a", Side::Left),
+            ("foo", ".*foo.*", "afoo", Side::Right),
+            (r"\d", "[0-8]", "9", Side::Left),
+            ("(?s:.)", "[[:alnum:]]", " ", Side::Left),
+            ("(?s:.)", "[ [:graph:]]", "\t", Side::Left),
+            ("(?s:.)", "[\t\n\r [:graph:]]", "\0", Side::Left),
+            (r"é|[\x00-\x08]{2}", "[a&&b]", "é", Side::Left),
+            (r"[\x00-\x08]{2}|é", "[a&&b]", "é", Side::Left),
+        ] {
+            let left_pattern = Pattern::new(left).unwrap();
+            let right_pattern = Pattern::new(right).unwrap();
+            assert_eq!(
+                left_pattern.compare(&right_pattern).unwrap(),
+                Comparison::Different(Counterexample {
+                    input: input.to_owned(),
+                    matched_by,
+                }),
+                "{left:?} vs {right:?}",
+            );
+        }
     }
 
     #[test]
