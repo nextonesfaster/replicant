@@ -19,6 +19,32 @@ impl FinitePattern {
     }
 }
 
+/// An independent statement of the documented tie-breaking order.
+fn byte_rank(byte: u8) -> (u8, u8) {
+    let class = if byte.is_ascii_lowercase() {
+        0
+    } else if byte.is_ascii_uppercase() {
+        1
+    } else if byte.is_ascii_digit() {
+        2
+    } else if byte == b' ' {
+        3
+    } else if byte.is_ascii_graphic() {
+        4
+    } else if !byte.is_ascii() {
+        5
+    } else if matches!(byte, b'\t' | b'\n' | b'\r') {
+        6
+    } else {
+        7
+    };
+    (class, byte)
+}
+
+fn witness_key(input: &str) -> (usize, Vec<(u8, u8)>) {
+    (input.len(), input.bytes().map(byte_rank).collect())
+}
+
 #[test]
 fn generated_finite_languages_agree_with_set_operations() {
     // Construct expected languages directly, without parsing or matching regexes.
@@ -76,11 +102,10 @@ fn generated_finite_languages_agree_with_set_operations() {
 
     for (index, left) in patterns.iter().enumerate() {
         for right in &patterns[index..] {
-            let minimum_length = left
+            let preferred = left
                 .language
                 .symmetric_difference(&right.language)
-                .map(String::len)
-                .min();
+                .min_by_key(|input| witness_key(input));
             let result = left.compiled.compare(&right.compiled).unwrap();
             match result {
                 Comparison::Equivalent => {
@@ -92,8 +117,8 @@ fn generated_finite_languages_agree_with_set_operations() {
                 }
                 Comparison::Different(example) => {
                     assert_eq!(
-                        Some(example.input.len()),
-                        minimum_length,
+                        Some(&example.input),
+                        preferred,
                         "{} vs {}: {example:?}",
                         left.source,
                         right.source,
