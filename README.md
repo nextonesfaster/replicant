@@ -13,9 +13,10 @@ come from the patterns' automata, not from sampling inputs.
 
 Replicant is available as both:
 
-- **A command-line tool, `vk`.** Install it with
-  `cargo install --locked replicant-regex`; see [Usage](#usage).
-- **A Rust library, `replicant-regex`.** See [Library](#library) and the
+- **A command-line tool, `vk`,** in the `replicant-cli` package. Install it
+  with `cargo install --locked replicant-cli`; see [Usage](#usage).
+- **A Rust library, `replicant-regex`,** with no CLI dependencies. See
+  [Library](#library) and the
   [API documentation](https://docs.rs/replicant-regex).
 
 ## Usage
@@ -207,33 +208,33 @@ In the library, patterns use a full DFA unless `CompileOptions::dfa_kind` select
 Install from crates.io with Rust and Cargo:
 
 ```sh
-cargo install --locked replicant-regex
+cargo install --locked replicant-cli
 ```
 
 Or install from a local checkout:
 
 ```sh
-cargo install --path .
+cargo install --locked --path cli
 ```
 
 To run from the checkout without installing:
 
 ```sh
-cargo run --bin vk -- 'ab|ac' 'a(b|c)'
+cargo run -p replicant-cli -- 'ab|ac' 'a(b|c)'
 ```
 
 ## Library
 
-To use the library without the CLI dependencies, disable default features:
+Add the library to a project with `cargo add replicant-regex`, or:
 
 ```toml
 [dependencies]
-replicant-regex = { version = "0.1", default-features = false }
+replicant-regex = "0.1"
 ```
 
-The default `cli` feature builds `vk` and enables `clap`, `serde`, and
-`serde_json`. It is not needed for the library API. Normal `cargo install`
-commands enable this feature automatically.
+The library depends only on `regex-automata` and `regex-syntax`. The CLI and its
+dependencies (`clap`, `serde`, `serde_json`) live in the separate
+`replicant-cli` package.
 
 ```rust
 use replicant_regex::{Comparison, Containment, Pattern, Side};
@@ -262,16 +263,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Development
 
-The project is written in Rust. To run the tests:
+The project is a Cargo workspace with two packages:
+
+| Package | Path | Contents |
+| --- | --- | --- |
+| `replicant-regex` | `.` | The library |
+| `replicant-cli` | `cli/` | The `vk` binary and its tests |
+
+To run every test in both packages:
 
 ```sh
-cargo test
-```
-
-To test the library without CLI dependencies:
-
-```sh
-cargo test --no-default-features
+cargo test --workspace
 ```
 
 `tests/differential.rs` generates random pattern pairs and checks every
@@ -286,7 +288,8 @@ A failing case is shrunk to a minimal pair of patterns, and its seed is saved
 in `tests/differential.proptest-regressions` so it is retried on later runs.
 Commit that file along with the fix.
 
-Run the formatting, compilation, and Clippy checks with:
+Run the formatting, compilation, and Clippy checks, which also confirm that
+the library does not depend on the CLI's crates, with:
 
 ```sh
 ./scripts/check
@@ -313,8 +316,8 @@ Replicant takes its name from *Blade Runner*. The film's Voight-Kampff test
 distinguishes replicants from humans; this tool looks for an input that
 distinguishes two regular expressions.
 
-The command is named `vk`, after the Voight-Kampff test. The Rust package is
-named `replicant-regex`.
+The command is named `vk`, after the Voight-Kampff test. The Rust packages are
+named `replicant-regex` (library) and `replicant-cli` (command).
 
 ## License
 

@@ -1,32 +1,30 @@
-[package]
-name = "replicant-regex"
+[workspace]
+members = ["cli"]
+
+[workspace.package]
 version = "0.1.1"
 edition = "2024"
 authors = ["Sujal Bolia"]
-description = "Compare regular expressions: equivalence, subsets, overlap, and shortest counterexamples"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/nextonesfaster/replicant"
+
+[workspace.dependencies]
+replicant-regex = { version = "0.1.1", path = "." }
+
+[package]
+name = "replicant-regex"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Compare regular expressions: equivalence, subsets, overlap, and shortest counterexamples"
+license.workspace = true
+repository.workspace = true
 readme = "README.md"
-keywords = ["regex", "automata", "equivalence", "cli"]
-categories = ["command-line-utilities", "text-processing", "algorithms"]
-
-[features]
-default = ["cli"]
-cli = ["dep:clap", "dep:serde", "dep:serde_json"]
-
-[[bin]]
-name = "vk"
-path = "src/main.rs"
-required-features = ["cli"]
-
-[[test]]
-name = "cli"
-path = "tests/cli.rs"
-required-features = ["cli"]
+keywords = ["regex", "automata", "equivalence", "dfa", "counterexample"]
+categories = ["text-processing", "algorithms"]
 
 [dependencies]
-clap = { version = "4", features = ["derive"], optional = true }
-regex-automata = { version = "0.4", default-features = false, features = [
+regex-automata = { version = "0.4.19", default-features = false, features = [
     "std",
     "syntax",
     "unicode",
@@ -34,10 +32,8 @@ regex-automata = { version = "0.4", default-features = false, features = [
     "dfa-search",
     "hybrid",
 ] }
-regex-syntax = "0.8"
-serde = { version = "1", features = ["derive"], optional = true }
-serde_json = { version = "1", optional = true }
+regex-syntax = "0.8.12"
 
 [dev-dependencies]
-proptest = { version = "1", default-features = false, features = ["std"] }
-regex = "1"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+regex = "1.13.2"

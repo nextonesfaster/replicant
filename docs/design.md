@@ -4,11 +4,13 @@ Replicant provides a Rust library and the `vk` command for regex equivalence
 checking and shortest counterexamples. This document describes the matching
 semantics and implementation.
 
-The default `cli` Cargo feature enables the `vk` binary and its argument-parsing
-and serialization dependencies. The library API does not require this feature.
-Library consumers can use `default-features = false` to exclude `clap`, `serde`,
-and `serde_json`. CLI integration tests require `cli`; library tests run in both
-configurations.
+The repository is a Cargo workspace. The `replicant-regex` package at the root
+is the library and depends only on `regex-automata` and `regex-syntax`. The
+`replicant-cli` package in `cli/` builds `vk`, owns the argument-parsing and
+serialization dependencies (`clap`, `serde`, `serde_json`), and holds the CLI
+integration tests. `scripts/check` fails if the library gains a dependency on
+any of those crates. Both packages share one version number and are released
+together, the library first.
 
 ## Matching semantics
 
