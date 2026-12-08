@@ -122,7 +122,62 @@ input. Ordering applies to bytes, so among non-ASCII characters it follows
 UTF-8 encoding order rather than any notion of familiarity.
 
 `Pattern::is_equivalent` delegates to the same search and returns only the
-equivalence decision. Library inputs and counterexamples are ordinary strings;
+equivalence decision.
+
+### Relations
+
+Each reachable state pair belongs to one region of the two languages' Venn
+diagram, according to which DFAs accept at end of input: left minus right,
+right minus left, the intersection, or neither. The search is parameterized by
+the regions to find and whether to stop at the first example. By the BFS
+argument above, the first pair found in each region yields its smallest
+shortest example.
+
+- `compare` searches for both differences and stops at the first example.
+- `relate` searches for all three regions and stops when it has found them all
+  or explored every reachable pair. It returns a `Relation` with one example
+  per region in `left_minus_right`, `right_minus_left`, and `intersection`,
+  each `None` when the region is empty.
+- `shortest_difference` and `shortest_intersection` each search for one region
+  and stop at its first example. These back the CLI's `--subset` and
+  `--disjoint`.
+- `is_subset`, `is_superset`, and `is_disjoint` run the same single-region
+  searches and return only whether the region is empty, as `is_equivalent`
+  does for `compare`. `is_superset` searches the right-minus-left region of
+  the receiver and argument rather than swapping them, so errors still name
+  the correct side.
+
+Names follow the set vocabulary used by Rust's `HashSet` (`difference`,
+`intersection`, `is_subset`, `is_superset`, `is_disjoint`) and by automata
+libraries. "A minus B" is the usual reading of A ∖ B (dk.brics.automaton calls
+the operation `minus`). Example-returning methods are prefixed with `shortest`,
+as in dk.brics.automaton's `getShortestExample`, because in those libraries and
+in `std`, bare `difference` and `intersection` produce a whole set or
+automaton. Such operations, which would return a new language with methods
+like `shortest_example` and `is_empty`, may be added later as a separate API
+rather than on `Pattern`.
+
+`Relation` stores the facts; properties are derived from them. Containment and
+disjointness are separate because they are independent: a pattern that matches
+nothing is both a subset of and disjoint from every pattern, so no single label
+could describe it. `Relation::containment` returns a `Containment` (`Equal`,
+`Subset`, `Superset`, or `Incomparable`), determined only by the left-minus-right
+and right-minus-left regions. Exactly one variant always holds, so the enum is not
+`#[non_exhaustive]`. `Relation::is_disjoint` is determined only by the "intersection"
+region.
+
+A pair is not expanded when it cannot lead to a region still being searched
+for: strings in the left minus the right need the left DFA to be alive, strings
+in the right minus the left need the right DFA, and strings in the intersection
+need both. A dead state stays dead, so the
+pair's successors are no more useful. This lets `shortest_difference` prove
+`abc` a subset of a pattern with thousands of states after visiting a handful
+of pairs. `relate` benefits less, because it searches for every region at once.
+The test for deadness is conservative, so skipping only saves work and never
+changes a result.
+
+When a limit is exceeded, no partial result is returned, even if some regions
+were already found. Library inputs and counterexamples are ordinary strings;
 escaping them for terminal output belongs to the CLI.
 
 The CLI accepts two patterns and defaults to the library's compilation and
@@ -142,16 +197,23 @@ The CLI uses these exit codes:
 
 | Code | Meaning |
 | --- | --- |
-| `0` | The patterns recognize the same language. |
-| `1` | The patterns differ; output includes a witness and which pattern accepts it. |
+| `0` | The patterns recognize the same language, or the property checked by `--subset` or `--disjoint` holds. |
+| `1` | The patterns differ, or the checked property does not hold; output includes a witness. |
 | `2` | Invalid arguments or comparison failure. |
+
+`--relation`, `--subset`, and `--disjoint` select the relation search and the
+single-region checks described above; at most one may be given. Without them,
+the CLI compares for equivalence as before.
 
 `--json` emits one JSON object with `equivalent`, `counterexample`, and `matches`
 fields, followed by a newline. Equivalent patterns have `null` counterexample
 and matching-side fields. Different patterns have a string counterexample and
 `"left"` or `"right"`. The empty string is a valid counterexample. Field order is
 not part of the output contract. Errors still go to stderr as plain text, with
-no comparison object on stdout, and exit codes are unchanged.
+no comparison object on stdout, and exit codes are unchanged. `--relation`
+replaces those fields with `containment`, `disjoint`, `left_minus_right`, `right_minus_left`,
+and `intersection`. `--subset` and `--disjoint` use `holds` and
+`counterexample`.
 
 ## Approach
 

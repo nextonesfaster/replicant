@@ -1,6 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
-use replicant_regex::{CompareError, CompareOptions, Comparison, CompileOptions, Pattern, Side};
+use replicant_regex::{
+    CompareError, CompareOptions, Comparison, CompileOptions, Containment, Pattern, Relation, Side,
+};
 
 struct FinitePattern {
     source: String,
@@ -54,11 +56,10 @@ fn witness_key(input: &str) -> (usize, Vec<(u8, u8)>) {
     (input.len(), input.bytes().map(byte_rank).collect())
 }
 
-#[test]
-fn generated_finite_languages_agree_with_set_operations() {
-    // Construct expected languages directly, without parsing or matching regexes.
-    // These expressions cannot accept strings outside their finite sets, so the
-    // oracle checks exact equivalence and minimum byte length over all inputs.
+/// Builds patterns with finite languages constructed directly, without parsing
+/// or matching regexes. These expressions cannot accept strings outside their
+/// finite sets, so the oracles check exact results over all inputs.
+fn finite_patterns() -> Vec<FinitePattern> {
     let atoms = [
         ("", vec![""]),
         ("a", vec!["a"]),
@@ -108,13 +109,20 @@ fn generated_finite_languages_agree_with_set_operations() {
         let repeated = FinitePattern::new(format!("(?:{}){{0,2}}", atom.source), repeated_language);
         patterns.extend([optional, repeated]);
     }
+    patterns
+}
 
+/// The preferred example in a set: shortest, then most readable.
+fn preferred<'a>(strings: impl Iterator<Item = &'a String>) -> Option<String> {
+    strings.min_by_key(|input| witness_key(input)).cloned()
+}
+
+#[test]
+fn generated_finite_languages_agree_with_set_operations() {
+    let patterns = finite_patterns();
     for (index, left) in patterns.iter().enumerate() {
         for right in &patterns[index..] {
-            let preferred = left
-                .language
-                .symmetric_difference(&right.language)
-                .min_by_key(|input| witness_key(input));
+            let preferred = preferred(left.language.symmetric_difference(&right.language));
             let result = left.compiled.compare(&right.compiled).unwrap();
             for (l, r) in [
                 (&left.lazy, &right.compiled),
@@ -140,7 +148,7 @@ fn generated_finite_languages_agree_with_set_operations() {
                 Comparison::Different(example) => {
                     assert_eq!(
                         Some(&example.input),
-                        preferred,
+                        preferred.as_ref(),
                         "{} vs {}: {example:?}",
                         left.source,
                         right.source,
@@ -153,6 +161,86 @@ fn generated_finite_languages_agree_with_set_operations() {
             }
         }
     }
+}
+
+#[test]
+fn generated_finite_languages_agree_on_relations() {
+    let patterns = finite_patterns();
+    let mut containments = HashSet::new();
+    for left in &patterns {
+        for right in &patterns {
+            let expected = Relation {
+                left_minus_right: preferred(left.language.difference(&right.language)),
+                right_minus_left: preferred(right.language.difference(&left.language)),
+                intersection: preferred(left.language.intersection(&right.language)),
+            };
+            let context = format!("{} vs {}", left.source, right.source);
+            for (l, r) in [
+                (&left.compiled, &right.compiled),
+                (&left.lazy, &right.compiled),
+                (&left.compiled, &right.lazy),
+                (&left.lazy, &right.lazy),
+            ] {
+                assert_eq!(l.relate(r).unwrap(), expected, "{context}");
+            }
+            for (l, r) in [(&left.compiled, &right.compiled), (&left.lazy, &right.lazy)] {
+                assert_eq!(
+                    l.shortest_difference(r).unwrap(),
+                    expected.left_minus_right,
+                    "{context}"
+                );
+                assert_eq!(
+                    l.shortest_intersection(r).unwrap(),
+                    expected.intersection,
+                    "{context}"
+                );
+            }
+            let (l, r) = (&left.compiled, &right.compiled);
+            let is_subset = left.language.is_subset(&right.language);
+            let is_superset = left.language.is_superset(&right.language);
+            let is_disjoint = left.language.is_disjoint(&right.language);
+            assert_eq!(l.is_subset(r).unwrap(), is_subset, "{context}");
+            assert_eq!(l.is_superset(r).unwrap(), is_superset, "{context}");
+            assert_eq!(l.is_disjoint(r).unwrap(), is_disjoint, "{context}");
+            // Swapping the patterns mirrors every result.
+            let (l, r) = (&left.compiled, &right.compiled);
+            assert_eq!(
+                r.relate(l).unwrap(),
+                Relation {
+                    left_minus_right: expected.right_minus_left.clone(),
+                    right_minus_left: expected.left_minus_right.clone(),
+                    intersection: expected.intersection.clone(),
+                },
+                "{context}"
+            );
+            assert_eq!(
+                r.shortest_intersection(l).unwrap(),
+                expected.intersection,
+                "{context}"
+            );
+            let containment = expected.containment();
+            assert_eq!(
+                containment,
+                match (
+                    left.language.is_subset(&right.language),
+                    right.language.is_subset(&left.language),
+                ) {
+                    (true, true) => Containment::Equal,
+                    (true, false) => Containment::Subset,
+                    (false, true) => Containment::Superset,
+                    (false, false) => Containment::Incomparable,
+                }
+            );
+            assert_eq!(
+                expected.is_disjoint(),
+                left.language.is_disjoint(&right.language)
+            );
+            containments.insert((containment, expected.is_disjoint()));
+        }
+    }
+    // All eight combinations occur. Equal languages are disjoint only when both
+    // are empty, as for `[a&&b]` against itself.
+    assert_eq!(containments.len(), 8, "{containments:?}");
 }
 
 #[test]

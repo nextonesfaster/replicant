@@ -32,11 +32,48 @@ Run `vk --help` for help or `vk --version` for the version.
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | The patterns are equivalent. |
-| `1` | The patterns differ. |
+| `0` | The patterns are equivalent, or the property checked by `--subset` or `--disjoint` holds. |
+| `1` | The patterns differ, or the checked property does not hold. |
 | `2` | Invalid arguments or comparison failure. |
 
 Results are written to stdout; errors are written to stderr.
+
+### Relations, subsets, and disjointness
+
+`--relation` reports how the patterns' languages relate. Containment is one of
+`equal`, `subset`, `superset`, or `incomparable`; disjointness is reported
+separately because both can hold at once, for example when a pattern matches
+nothing. Each region is shown with a shortest example, or `none` if it is
+empty:
+
+```sh
+$ vk --relation 'ab' 'ab|ac'
+containment: subset
+disjoint: no
+left minus right: none
+right minus left: "ac"
+intersection: "ab"
+```
+
+To check a single property, use `--subset` (every string matched by LEFT is
+matched by RIGHT) or `--disjoint` (no string is matched by both). They exit `0`
+when the property holds and `1` with a counterexample when it does not, which
+suits CI checks such as "the new validator accepts everything the old one did":
+
+```sh
+$ vk --subset '[a-z]+' '[a-z0-9]+'
+subset
+
+$ vk --subset '[a-z0-9]+' '[a-z]+'
+not a subset
+left minus right: "0"
+```
+
+The single checks stop at the first counterexample, so a failing check is as
+fast as the default comparison. `--relation` and a passing check may need to
+explore every reachable pair of states, like proving equivalence. Use
+`--superset` by swapping the arguments to `--subset`. At most one of these
+options can be given.
 
 ### JSON output
 
@@ -54,6 +91,23 @@ $ vk --json 'a(b|c)' 'a(b|c)*'
 distinguishing string and `matches` is `"left"` or `"right"`. Both fields are
 `null` when the patterns are equivalent. An empty counterexample is `""`, which
 is distinct from `null`. Object key order is not significant.
+
+With `--relation`, the object has `containment`, a boolean `disjoint`, and
+`left_minus_right`, `right_minus_left`, and `intersection` examples, each `null`
+when the region is empty:
+
+```sh
+$ vk --json --relation 'ab' 'ab|ac'
+{"containment":"subset","disjoint":false,"left_minus_right":null,"right_minus_left":"ac","intersection":"ab"}
+```
+
+With `--subset` or `--disjoint`, it has a boolean `holds` and a `counterexample`
+that is `null` when the property holds:
+
+```sh
+$ vk --json --subset '[a-z0-9]+' '[a-z]+'
+{"holds":false,"counterexample":"0"}
+```
 
 Exit codes are unchanged. Errors remain plain text on stderr and leave stdout
 empty.
@@ -135,7 +189,7 @@ The default `cli` feature builds `vk` and enables `clap`, `serde`, and
 commands enable this feature automatically.
 
 ```rust
-use replicant_regex::{Comparison, Pattern, Side};
+use replicant_regex::{Comparison, Containment, Pattern, Side};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let left = Pattern::new("a(b|c)")?;
@@ -145,6 +199,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(example.input, "a");
         assert_eq!(example.matched_by, Side::Right);
     }
+
+    let relation = left.relate(&right)?;
+    assert_eq!(relation.containment(), Containment::Subset);
+    assert_eq!(relation.right_minus_left.as_deref(), Some("a"));
+    assert!(!relation.is_disjoint());
+
+    // Single checks stop at the first counterexample.
+    assert!(left.is_subset(&right)? && !left.is_disjoint(&right)?);
+    assert_eq!(right.shortest_difference(&left)?.as_deref(), Some("a"));
+    assert_eq!(left.shortest_intersection(&right)?.as_deref(), Some("ab"));
     Ok(())
 }
 ```

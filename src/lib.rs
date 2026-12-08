@@ -2,7 +2,9 @@
 
 mod compare;
 
-pub use compare::{CompareError, CompareOptions, Comparison, Counterexample, Side};
+pub use compare::{
+    CompareError, CompareOptions, Comparison, Containment, Counterexample, Relation, Side,
+};
 
 use std::{error::Error, fmt};
 
@@ -14,7 +16,7 @@ use regex_automata::{
     util::{primitives::StateID, start},
 };
 
-use compare::{EagerWalk, LazyWalk};
+use compare::{EagerWalk, Found, Goal, LazyWalk, Regions};
 use regex_syntax::hir::{Hir, Look};
 
 const DEFAULT_COMPILE_SIZE_LIMIT: usize = 10 * 1024 * 1024;
@@ -418,11 +420,381 @@ impl Pattern {
         other: &Self,
         options: &CompareOptions,
     ) -> Result<Comparison, CompareError> {
+        let goal = Goal {
+            regions: Regions::DIFFERENCES,
+            first_only: true,
+        };
+        let found = self.search(other, options, goal)?;
+        let difference = match (found.left_minus_right, found.right_minus_left) {
+            (Some(input), _) => Some((input, Side::Left)),
+            (None, Some(input)) => Some((input, Side::Right)),
+            (None, None) => None,
+        };
+        Ok(match difference {
+            Some((input, matched_by)) => {
+                Comparison::Different(Counterexample { input, matched_by })
+            }
+            None => Comparison::Equivalent,
+        })
+    }
+
+    /// Returns how the two patterns' languages relate, with a shortest example
+    /// of each region.
+    ///
+    /// Uses the default [`CompareOptions`]. Unlike [`compare`](Self::compare),
+    /// which stops at the first difference, this searches until it has found
+    /// every non-empty region or explored every reachable pair of states.
+    /// Proving that a region is empty, for example that one pattern is a
+    /// subset of the other, explores as much as proving equivalence.
+    ///
+    /// To check a single property, [`is_subset`](Self::is_subset),
+    /// [`is_superset`](Self::is_superset), [`is_disjoint`](Self::is_disjoint),
+    /// [`shortest_difference`](Self::shortest_difference), and
+    /// [`shortest_intersection`](Self::shortest_intersection) can stop sooner.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the state pair limit is exceeded, or if a pattern
+    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// its cache. No partial result is returned.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use replicant_regex::{Containment, Pattern, Relation};
+    ///
+    /// let left = Pattern::new("ab")?;
+    /// let right = Pattern::new("ab|ac")?;
+    /// let relation = left.relate(&right)?;
+    /// assert_eq!(relation, Relation {
+    ///     left_minus_right: None,
+    ///     right_minus_left: Some("ac".to_owned()),
+    ///     intersection: Some("ab".to_owned()),
+    /// });
+    /// assert_eq!(relation.containment(), Containment::Subset);
+    /// assert!(!relation.is_disjoint());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn relate(&self, other: &Self) -> Result<Relation, CompareError> {
+        self.relate_with_options(other, &CompareOptions::default())
+    }
+
+    /// Returns how the two patterns' languages relate, using the given
+    /// comparison options.
+    ///
+    /// See [`relate`](Self::relate).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configured state pair limit is exceeded, or if a
+    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// exhausts its cache. No partial result is returned.
+    pub fn relate_with_options(
+        &self,
+        other: &Self,
+        options: &CompareOptions,
+    ) -> Result<Relation, CompareError> {
+        let goal = Goal {
+            regions: Regions::ALL,
+            first_only: false,
+        };
+        let Found {
+            left_minus_right,
+            right_minus_left,
+            intersection,
+        } = self.search(other, options, goal)?;
+        Ok(Relation {
+            left_minus_right,
+            right_minus_left,
+            intersection,
+        })
+    }
+
+    /// Returns a shortest string matched by this pattern but not `other`, or
+    /// `None` if this pattern is a subset of `other` (including equal to it).
+    ///
+    /// The result is the same as [`Relation::left_minus_right`] from
+    /// [`relate`](Self::relate), but the search stops at the first such string,
+    /// so disproving a subset can be much faster. Proving one still explores
+    /// every pair of states from which this pattern can still match. Swap the
+    /// receiver and argument to find a string matched by `other` but not this
+    /// pattern.
+    ///
+    /// Uses the default [`CompareOptions`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the state pair limit is exceeded, or if a pattern
+    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// its cache.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use replicant_regex::Pattern;
+    ///
+    /// let old = Pattern::new("[a-z]+")?;
+    /// let new = Pattern::new("[a-z0-9]+")?;
+    /// // `new` accepts everything `old` did...
+    /// assert_eq!(old.shortest_difference(&new)?, None);
+    /// // ...and more.
+    /// assert_eq!(new.shortest_difference(&old)?.as_deref(), Some("0"));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn shortest_difference(&self, other: &Self) -> Result<Option<String>, CompareError> {
+        self.shortest_difference_with_options(other, &CompareOptions::default())
+    }
+
+    /// Returns a shortest string matched by this pattern but not `other`, using
+    /// the given comparison options.
+    ///
+    /// See [`shortest_difference`](Self::shortest_difference).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configured state pair limit is exceeded, or if a
+    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// exhausts its cache.
+    pub fn shortest_difference_with_options(
+        &self,
+        other: &Self,
+        options: &CompareOptions,
+    ) -> Result<Option<String>, CompareError> {
+        let goal = Goal {
+            regions: Regions {
+                left_minus_right: true,
+                ..Regions::default()
+            },
+            first_only: true,
+        };
+        Ok(self.search(other, options, goal)?.left_minus_right)
+    }
+
+    /// Returns a shortest string matched by both patterns, or `None` if they
+    /// are disjoint.
+    ///
+    /// The result is the same as [`Relation::intersection`] from
+    /// [`relate`](Self::relate), but the search stops at the first such string
+    /// and skips pairs of states from which either pattern can no longer match.
+    /// The result does not depend on the order of the patterns.
+    ///
+    /// Uses the default [`CompareOptions`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the state pair limit is exceeded, or if a pattern
+    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// its cache.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use replicant_regex::Pattern;
+    ///
+    /// let digits = Pattern::new("[0-9]+")?;
+    /// let hex = Pattern::new("0x[0-9a-f]+")?;
+    /// assert_eq!(digits.shortest_intersection(&hex)?, None);
+    ///
+    /// let small = Pattern::new("[0-9]{1,2}")?;
+    /// assert_eq!(digits.shortest_intersection(&small)?.as_deref(), Some("0"));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn shortest_intersection(&self, other: &Self) -> Result<Option<String>, CompareError> {
+        self.shortest_intersection_with_options(other, &CompareOptions::default())
+    }
+
+    /// Returns a shortest string matched by both patterns, using the given
+    /// comparison options.
+    ///
+    /// See [`shortest_intersection`](Self::shortest_intersection).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configured state pair limit is exceeded, or if a
+    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// exhausts its cache.
+    pub fn shortest_intersection_with_options(
+        &self,
+        other: &Self,
+        options: &CompareOptions,
+    ) -> Result<Option<String>, CompareError> {
+        let goal = Goal {
+            regions: Regions {
+                intersection: true,
+                ..Regions::default()
+            },
+            first_only: true,
+        };
+        Ok(self.search(other, options, goal)?.intersection)
+    }
+
+    /// Returns `true` if every string matched by this pattern is matched by
+    /// `other`.
+    ///
+    /// Equal patterns are subsets of each other. Uses the default
+    /// [`CompareOptions`]. This is [`shortest_difference`](Self::shortest_difference)
+    /// without the example: disproving a subset stops at the first string in
+    /// this pattern but not `other`, while proving one explores every pair of
+    /// states from which this pattern can still match.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the state pair limit is exceeded, or if a pattern
+    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// its cache. An error does not mean the answer is `false`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use replicant_regex::Pattern;
+    ///
+    /// let letters = Pattern::new("[a-z]+")?;
+    /// let words = Pattern::new(r"\w+")?;
+    /// assert!(letters.is_subset(&words)?);
+    /// assert!(!words.is_subset(&letters)?);
+    /// assert!(letters.is_subset(&letters)?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn is_subset(&self, other: &Self) -> Result<bool, CompareError> {
+        self.is_subset_with_options(other, &CompareOptions::default())
+    }
+
+    /// Returns `true` if every string matched by this pattern is matched by
+    /// `other`, using the given comparison options.
+    ///
+    /// See [`is_subset`](Self::is_subset).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configured state pair limit is exceeded, or if a
+    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// exhausts its cache.
+    pub fn is_subset_with_options(
+        &self,
+        other: &Self,
+        options: &CompareOptions,
+    ) -> Result<bool, CompareError> {
+        Ok(self
+            .shortest_difference_with_options(other, options)?
+            .is_none())
+    }
+
+    /// Returns `true` if every string matched by `other` is matched by this
+    /// pattern.
+    ///
+    /// Equivalent to `other.is_subset(self)`, except that errors identify
+    /// this pattern as [`Side::Left`]. Uses the default [`CompareOptions`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the state pair limit is exceeded, or if a pattern
+    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// its cache. An error does not mean the answer is `false`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use replicant_regex::Pattern;
+    ///
+    /// let words = Pattern::new(r"\w+")?;
+    /// let letters = Pattern::new("[a-z]+")?;
+    /// assert!(words.is_superset(&letters)?);
+    /// assert!(!letters.is_superset(&words)?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn is_superset(&self, other: &Self) -> Result<bool, CompareError> {
+        self.is_superset_with_options(other, &CompareOptions::default())
+    }
+
+    /// Returns `true` if every string matched by `other` is matched by this
+    /// pattern, using the given comparison options.
+    ///
+    /// See [`is_superset`](Self::is_superset).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configured state pair limit is exceeded, or if a
+    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// exhausts its cache.
+    pub fn is_superset_with_options(
+        &self,
+        other: &Self,
+        options: &CompareOptions,
+    ) -> Result<bool, CompareError> {
+        // Search this pair's right-minus-left region instead of calling
+        // `other.is_subset(self)`, so that errors name the correct side.
+        let goal = Goal {
+            regions: Regions {
+                right_minus_left: true,
+                ..Regions::default()
+            },
+            first_only: true,
+        };
+        Ok(self
+            .search(other, options, goal)?
+            .right_minus_left
+            .is_none())
+    }
+
+    /// Returns `true` if no string is matched by both patterns.
+    ///
+    /// A pattern that matches nothing is disjoint from every pattern. Uses the
+    /// default [`CompareOptions`]. This is
+    /// [`shortest_intersection`](Self::shortest_intersection) without the
+    /// example.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the state pair limit is exceeded, or if a pattern
+    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// its cache. An error does not mean the answer is `false`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use replicant_regex::Pattern;
+    ///
+    /// let digits = Pattern::new("[0-9]+")?;
+    /// assert!(digits.is_disjoint(&Pattern::new("0x[0-9a-f]+")?)?);
+    /// assert!(!digits.is_disjoint(&Pattern::new("[0-9]{1,2}")?)?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn is_disjoint(&self, other: &Self) -> Result<bool, CompareError> {
+        self.is_disjoint_with_options(other, &CompareOptions::default())
+    }
+
+    /// Returns `true` if no string is matched by both patterns, using the given
+    /// comparison options.
+    ///
+    /// See [`is_disjoint`](Self::is_disjoint).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configured state pair limit is exceeded, or if a
+    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// exhausts its cache.
+    pub fn is_disjoint_with_options(
+        &self,
+        other: &Self,
+        options: &CompareOptions,
+    ) -> Result<bool, CompareError> {
+        Ok(self
+            .shortest_intersection_with_options(other, options)?
+            .is_none())
+    }
+
+    /// Runs a search over pairs of states of both patterns' engines.
+    fn search(
+        &self,
+        other: &Self,
+        options: &CompareOptions,
+        goal: Goal,
+    ) -> Result<Found, CompareError> {
         use Engine::{Eager, Lazy};
         let eager = |dfa, start: &StateID| EagerWalk { dfa, start: *start };
         match (&self.engine, &other.engine) {
             (Eager { dfa: l, start: ls }, Eager { dfa: r, start: rs }) => {
-                compare::compare(eager(l, ls), None, eager(r, rs), None, options)
+                compare::search(eager(l, ls), None, eager(r, rs), None, options, goal)
             }
             (
                 Eager { dfa: l, start: ls },
@@ -431,7 +803,7 @@ impl Pattern {
                     cache_limit: rl,
                     ..
                 },
-            ) => compare::compare(eager(l, ls), None, LazyWalk::new(r), *rl, options),
+            ) => compare::search(eager(l, ls), None, LazyWalk::new(r), *rl, options, goal),
             (
                 Lazy {
                     compare: l,
@@ -439,7 +811,7 @@ impl Pattern {
                     ..
                 },
                 Eager { dfa: r, start: rs },
-            ) => compare::compare(LazyWalk::new(l), *ll, eager(r, rs), None, options),
+            ) => compare::search(LazyWalk::new(l), *ll, eager(r, rs), None, options, goal),
             (
                 Lazy {
                     compare: l,
@@ -451,7 +823,7 @@ impl Pattern {
                     cache_limit: rl,
                     ..
                 },
-            ) => compare::compare(LazyWalk::new(l), *ll, LazyWalk::new(r), *rl, options),
+            ) => compare::search(LazyWalk::new(l), *ll, LazyWalk::new(r), *rl, options, goal),
         }
     }
 }

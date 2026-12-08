@@ -165,6 +165,127 @@ fn lazy_cache_exhaustion_exits_two() {
 }
 
 #[test]
+fn relation_reports_each_region_and_exits_zero_only_when_equal() {
+    assert_comparison(
+        &["--relation", "ab", "ab|ac"],
+        1,
+        "containment: subset\ndisjoint: no\nleft minus right: none\nright minus left: \"ac\"\nintersection: \"ab\"\n",
+    );
+    assert_comparison(
+        &["--relation", "ab|ac", "ab"],
+        1,
+        "containment: superset\ndisjoint: no\nleft minus right: \"ac\"\nright minus left: none\nintersection: \"ab\"\n",
+    );
+    assert_comparison(
+        &["--relation", "a+", "b+"],
+        1,
+        "containment: incomparable\ndisjoint: yes\nleft minus right: \"a\"\nright minus left: \"b\"\nintersection: none\n",
+    );
+    // A pattern that matches nothing is both a subset and disjoint.
+    assert_comparison(
+        &["--relation", "[a&&b]", "a"],
+        1,
+        "containment: subset\ndisjoint: yes\nleft minus right: none\nright minus left: \"a\"\nintersection: none\n",
+    );
+    assert_comparison(
+        &["--relation", "ab|ac", "a(b|c)"],
+        0,
+        "containment: equal\ndisjoint: no\nleft minus right: none\nright minus left: none\nintersection: \"ab\"\n",
+    );
+    assert_comparison(
+        &["--relation", "--json", "ab", "ab|ac"],
+        1,
+        concat!(
+            r#"{"containment":"subset","disjoint":false,"#,
+            r#""left_minus_right":null,"right_minus_left":"ac","intersection":"ab"}"#,
+            "\n"
+        ),
+    );
+    assert_comparison(
+        &["--json", "--relation", r"\x00|é", "é"],
+        1,
+        concat!(
+            r#"{"containment":"superset","disjoint":false,"#,
+            r#""left_minus_right":"\u0000","right_minus_left":null,"intersection":"é"}"#,
+            "\n"
+        ),
+    );
+}
+
+#[test]
+fn subset_and_disjoint_checks_exit_zero_when_they_hold() {
+    assert_comparison(&["--subset", "ab", "ab|ac"], 0, "subset\n");
+    assert_comparison(
+        &["--subset", "ab|ac", "ab"],
+        1,
+        "not a subset\nleft minus right: \"ac\"\n",
+    );
+    assert_comparison(&["--subset", "[a&&b]", "a"], 0, "subset\n");
+    assert_comparison(&["--disjoint", "a+", "b+"], 0, "disjoint\n");
+    assert_comparison(&["--disjoint", "[a&&b]", "a"], 0, "disjoint\n");
+    assert_comparison(
+        &["--disjoint", "[0-9]+", "[0-9]{1,2}"],
+        1,
+        "not disjoint\nintersection: \"0\"\n",
+    );
+    assert_comparison(
+        &["--subset", "--json", "ab", "ab|ac"],
+        0,
+        "{\"holds\":true,\"counterexample\":null}\n",
+    );
+    assert_comparison(
+        &["--disjoint", "--json", "a*", "aa"],
+        1,
+        "{\"holds\":false,\"counterexample\":\"aa\"}\n",
+    );
+}
+
+#[test]
+fn checks_stop_at_the_first_counterexample() {
+    // Proving the converse would exceed the limit; finding "0" does not.
+    assert_comparison(
+        &["--state-limit", "100", "--subset", "[0-9]+", "[0-9]{1000}"],
+        1,
+        "not a subset\nleft minus right: \"0\"\n",
+    );
+    let output = vk(&["--state-limit", "100", "--subset", "[0-9]{1000}", "[0-9]+"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn modes_are_mutually_exclusive() {
+    for (first, second) in [
+        ("--relation", "--subset"),
+        ("--relation", "--disjoint"),
+        ("--subset", "--disjoint"),
+    ] {
+        let output = vk(&[first, second, "a", "b"]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("cannot be used with"), "{stderr}");
+    }
+}
+
+#[test]
+fn mode_errors_leave_stdout_empty() {
+    for mode in ["--relation", "--subset", "--disjoint"] {
+        for json in [false, true] {
+            let mut args = vec![mode, "--state-limit", "0", "a", "b"];
+            if json {
+                args.push("--json");
+            }
+            let output = vk(&args);
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(output.stdout.is_empty());
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stderr.contains("limit of 0 state pairs"), "{stderr}");
+        }
+    }
+}
+
+#[test]
 fn help_and_version_exit_zero_without_comparing() {
     for flag in ["-h", "--help"] {
         let output = vk(&[flag]);
@@ -182,6 +303,7 @@ fn help_and_version_exit_zero_without_comparing() {
         if flag == "--help" {
             assert!(stdout.contains("whole-string matching"), "{stdout}");
             assert!(stdout.contains("Exit status is 0"), "{stdout}");
+            assert!(stdout.contains("--relation reports"), "{stdout}");
         }
     }
     for flag in ["-V", "--version"] {
