@@ -242,6 +242,16 @@ replaces those fields with `containment`, `disjoint`, `left_minus_right`, `right
 and `intersection`. `--subset` and `--disjoint` use `holds` and
 `counterexample`.
 
+A passing `--subset` also reports a shortest string in the right minus the
+left, so that widening a pattern shows what it added (`none` if the patterns
+are equal). The library has no method that finds this region relative to the
+receiver and stops early, so the CLI calls `shortest_difference` with the
+patterns swapped, and swaps the side named in a `CacheLimitExceeded` error
+back. This search runs after the subset is proven, so if it exceeds a limit
+the result is still reported as a subset with exit status 0, and the addition
+is reported as unknown (`right_minus_left_error` in JSON). A failing check does
+not run it.
+
 ## Testing
 
 Unit and integration tests check specific behaviour. Three broader checks

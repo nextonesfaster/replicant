@@ -7,7 +7,8 @@ use std::{
 
 use clap::{ArgGroup, Parser, ValueEnum};
 use replicant_regex::{
-    CompareOptions, Comparison, CompileOptions, Containment, DfaKind, Pattern, Relation, Side,
+    CompareError, CompareOptions, Comparison, CompileOptions, Containment, DfaKind, Pattern,
+    Relation, Side,
 };
 use serde::Serialize;
 
@@ -27,7 +28,8 @@ identify which pattern matches it. Length is measured in UTF-8 bytes.
 (equal, subset, superset, or incomparable), whether they are disjoint, and a
 shortest string matched by the left but not the right, by the right but not
 the left, and by both. Use --subset or --disjoint to check one property; these
-stop at the first counterexample.
+stop at the first counterexample. A passing --subset also reports a shortest
+string matched by RIGHT but not LEFT, or none if the patterns are equal.
 
 Memory limits accept bytes or units such as KB, MB, KiB, and MiB (case-sensitive).
 Use 'none' to disable a limit. A value of 0 sets a zero limit.
@@ -127,7 +129,18 @@ struct RelationOutput<'a> {
 struct CheckOutput<'a> {
     holds: bool,
     counterexample: Option<&'a str>,
+    /// Present for a passing subset check: an example in the right minus the
+    /// left, or `null` if the patterns are equal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    right_minus_left: Option<Option<&'a str>>,
+    /// Present instead of `right_minus_left` if its search failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    right_minus_left_error: Option<&'a str>,
 }
+
+/// For a passing subset check, a shortest string in the right minus the left
+/// (`None` if the patterns are equal), or the error that stopped the search.
+type Addition = Result<Option<String>, String>;
 
 /// A result to print, in both formats, and the exit code to return.
 struct Report {
@@ -181,11 +194,21 @@ fn run(args: Cli) -> Result<ExitCode, String> {
         let example = left
             .shortest_difference_with_options(&right, options)
             .map_err(|e| e.to_string())?;
+        // When the subset holds, also report what the right pattern adds.
+        // This needs a second search, run with the patterns swapped so that
+        // it stops at the first example. A failure here does not undo the
+        // proven subset.
+        let addition = example.is_none().then(|| {
+            right
+                .shortest_difference_with_options(&left, options)
+                .map_err(|error| swap_sides(error).to_string())
+        });
         check_report(
             example.as_deref(),
             "subset",
             "not a subset",
             "left minus right",
+            addition.as_ref(),
         )?
     } else if args.disjoint {
         let example = left
@@ -196,6 +219,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             "disjoint",
             "not disjoint",
             "intersection",
+            None,
         )?
     } else {
         comparison_report(
@@ -284,19 +308,32 @@ fn relation_report(relation: &Relation) -> Result<Report, String> {
 }
 
 /// Reports a property that holds exactly when `counterexample` is `None`.
+///
+/// `addition` is reported for a passing subset check.
 fn check_report(
     counterexample: Option<&str>,
     holds: &str,
     fails: &str,
     region: &str,
+    addition: Option<&Addition>,
 ) -> Result<Report, String> {
-    let text = match counterexample {
+    let mut text = match counterexample {
         None => holds.to_owned(),
         Some(input) => format!("{fails}\n{region}: {input:?}"),
     };
+    match addition {
+        None => {}
+        Some(Ok(Some(input))) => text.push_str(&format!("\nright minus left: {input:?}")),
+        Some(Ok(None)) => text.push_str("\nright minus left: none"),
+        Some(Err(error)) => text.push_str(&format!("\nright minus left: unknown ({error})")),
+    }
     let json = to_json(&CheckOutput {
         holds: counterexample.is_none(),
         counterexample,
+        right_minus_left: addition
+            .and_then(|addition| addition.as_ref().ok().map(Option::as_deref)),
+        right_minus_left_error: addition
+            .and_then(|addition| addition.as_ref().err().map(String::as_str)),
     })?;
     let code = if counterexample.is_none() {
         ExitCode::SUCCESS
@@ -304,4 +341,19 @@ fn check_report(
         ExitCode::from(1)
     };
     Ok(Report { text, json, code })
+}
+
+/// Corrects the pattern named in an error from a search with the patterns
+/// swapped.
+fn swap_sides(error: CompareError) -> CompareError {
+    match error {
+        CompareError::CacheLimitExceeded { side, limit } => CompareError::CacheLimitExceeded {
+            side: match side {
+                Side::Left => Side::Right,
+                Side::Right => Side::Left,
+            },
+            limit,
+        },
+        error => error,
+    }
 }
