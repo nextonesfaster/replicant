@@ -242,13 +242,21 @@ fn relation_reports_each_region_and_exits_zero_only_when_equal() {
 
 #[test]
 fn subset_and_disjoint_checks_exit_zero_when_they_hold() {
-    assert_comparison(&["--subset", "ab", "ab|ac"], 0, "subset\n");
+    assert_comparison(
+        &["--subset", "ab", "ab|ac"],
+        0,
+        "subset\nright minus left: \"ac\"\n",
+    );
     assert_comparison(
         &["--subset", "ab|ac", "ab"],
         1,
         "not a subset\nleft minus right: \"ac\"\n",
     );
-    assert_comparison(&["--subset", "[a&&b]", "a"], 0, "subset\n");
+    assert_comparison(
+        &["--subset", "[a&&b]", "a"],
+        0,
+        "subset\nright minus left: \"a\"\n",
+    );
     assert_comparison(&["--disjoint", "a+", "b+"], 0, "disjoint\n");
     assert_comparison(&["--disjoint", "[a&&b]", "a"], 0, "disjoint\n");
     assert_comparison(
@@ -259,12 +267,82 @@ fn subset_and_disjoint_checks_exit_zero_when_they_hold() {
     assert_comparison(
         &["--subset", "--json", "ab", "ab|ac"],
         0,
-        "{\"holds\":true,\"counterexample\":null}\n",
+        "{\"holds\":true,\"counterexample\":null,\"right_minus_left\":\"ac\"}\n",
     );
     assert_comparison(
         &["--disjoint", "--json", "a*", "aa"],
         1,
         "{\"holds\":false,\"counterexample\":\"aa\"}\n",
+    );
+}
+
+#[test]
+fn passing_subset_checks_report_what_the_right_pattern_adds() {
+    // Equal patterns add nothing.
+    assert_comparison(
+        &["--subset", "ab|ac", "a(b|c)"],
+        0,
+        "subset\nright minus left: none\n",
+    );
+    assert_comparison(
+        &["--subset", "--json", "ab|ac", "a(b|c)"],
+        0,
+        "{\"holds\":true,\"counterexample\":null,\"right_minus_left\":null}\n",
+    );
+    // A failing check does not search for additions.
+    assert_comparison(
+        &["--subset", "--json", "ab|ac", "ab"],
+        1,
+        "{\"holds\":false,\"counterexample\":\"ac\"}\n",
+    );
+    // Disjointness checks are unchanged.
+    assert_comparison(
+        &["--disjoint", "--json", "a", "b"],
+        0,
+        "{\"holds\":true,\"counterexample\":null}\n",
+    );
+}
+
+#[test]
+fn failing_to_find_an_addition_keeps_the_proven_subset() {
+    // The subset is proven within 100 pairs, but the shortest addition has
+    // 1,000 characters.
+    let args = ["-s", "100", "--subset", "abc", "abc|[a-z]{1000}"];
+    assert_comparison(
+        &args,
+        0,
+        "subset\nright minus left: unknown (comparison exceeded the limit of 100 state pairs)\n",
+    );
+    let mut json = args.to_vec();
+    json.push("--json");
+    assert_comparison(
+        &json,
+        0,
+        concat!(
+            r#"{"holds":true,"counterexample":null,"#,
+            r#""right_minus_left_error":"comparison exceeded the limit of 100 state pairs"}"#,
+            "\n"
+        ),
+    );
+    // The addition search runs with the patterns swapped; errors must still
+    // name the pattern whose cache ran out.
+    assert_comparison(
+        &[
+            "--dfa",
+            "lazy",
+            "-d",
+            "256KiB",
+            "-s",
+            "none",
+            "--subset",
+            "a",
+            "a|(a|b)*a(a|b){20}",
+        ],
+        0,
+        concat!(
+            "subset\nright minus left: unknown (comparison exceeded the lazy DFA ",
+            "cache limit of 262144 bytes for the right pattern)\n"
+        ),
     );
 }
 

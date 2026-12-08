@@ -63,17 +63,24 @@ suits CI checks such as "the new validator accepts everything the old one did":
 ```sh
 $ vk --subset '[a-z]+' '[a-z0-9]+'
 subset
+right minus left: "0"
 
 $ vk --subset '[a-z0-9]+' '[a-z]+'
 not a subset
 left minus right: "0"
 ```
 
+When the subset holds, `vk` also reports a shortest string matched by RIGHT but
+not LEFT: what widening a pattern added, or `none` if the patterns are equal.
+Finding it takes a second search. If that search exceeds a limit, the subset
+still holds, the exit status is still `0`, and the addition is reported as
+`unknown`.
+
 The single checks stop at the first counterexample, so a failing check is as
 fast as the default comparison. `--relation` and a passing check may need to
-explore every reachable pair of states, like proving equivalence. Use
-`--superset` by swapping the arguments to `--subset`. At most one of these
-options can be given.
+explore every reachable pair of states, like proving equivalence. For a
+superset check, swap the arguments to `--subset`. At most one of these options
+can be given.
 
 ### JSON output
 
@@ -107,6 +114,15 @@ that is `null` when the property holds:
 ```sh
 $ vk --json --subset '[a-z0-9]+' '[a-z]+'
 {"holds":false,"counterexample":"0"}
+```
+
+A passing `--subset` adds `right_minus_left`, which is `null` when the patterns
+are equal. If that search exceeds a limit, `right_minus_left_error` holds the
+reason instead:
+
+```sh
+$ vk --json --subset '[a-z]+' '[a-z0-9]+'
+{"holds":true,"counterexample":null,"right_minus_left":"0"}
 ```
 
 Exit codes are unchanged. Errors remain plain text on stderr and leave stdout
