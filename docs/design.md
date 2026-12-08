@@ -38,9 +38,19 @@ configurations.
   not be completed.
 
 Compilation defaults to a 10 MiB limit for each of the NFA, DFA, and auxiliary
-determinization storage. Callers can change these independently through `CompileOptions`
-and `Pattern::with_options`. `Some(bytes)` sets a limit; `None` disables it.
-These are separate limits, not a cap on total process memory.
+determinization storage. Callers can change these independently through
+`CompileOptions` and `Pattern::with_options`. `Some(bytes)` sets a limit; `None`
+disables it. These are separate limits, not a cap on total process memory.
+
+`CompileOptions` and `CompareOptions` have private fields. Options are set with
+chained methods that take and return the configuration
+(`CompileOptions::new().dfa_size_limit(Some(n)).lazy_fallback(true)`) and read
+with `get_*` methods. This follows the `Config` types in `regex-automata` and
+the Rust API Guidelines (private fields, C-STRUCT-PRIVATE; builders,
+C-BUILDER), so new options can be added in a compatible release. Public fields
+would make every new option a breaking change, and `#[non_exhaustive]` would
+prevent callers from writing struct literals at all, even with
+`..Default::default()`.
 
 ### Lazy DFA fallback
 
