@@ -32,6 +32,7 @@ regex-automata = { version = "0.4", default-features = false, features = [
     "unicode",
     "dfa-build",
     "dfa-search",
+    "hybrid",
 ] }
 regex-syntax = "0.8"
 serde = { version = "1", features = ["derive"], optional = true }

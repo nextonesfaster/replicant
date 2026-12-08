@@ -122,6 +122,49 @@ fn compilation_limit_failure_exits_two() {
 }
 
 #[test]
+fn large_patterns_fall_back_to_a_lazy_dfa() {
+    assert_comparison(
+        &["(a|b)*a(a|b){20}", "c"],
+        1,
+        "different\ncounterexample: \"c\"\nmatches: right\n",
+    );
+}
+
+#[test]
+fn no_lazy_fallback_reports_compile_limits() {
+    for args in [
+        &["--no-lazy-fallback", "(a|b)*a(a|b){20}", "c"][..],
+        &["--no-lazy-fallback", "-t", "0", "a", "a"],
+    ] {
+        let output = vk(args);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("left pattern:"), "{stderr}");
+        assert!(stderr.contains("limit"), "{stderr}");
+    }
+}
+
+#[test]
+fn lazy_cache_exhaustion_exits_two() {
+    let output = vk(&[
+        "--dfa-limit",
+        "1MiB",
+        "--state-limit",
+        "none",
+        "(a|b)*a(a|b){20}",
+        "(?:a|b)*a[ab]{20}",
+    ]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("lazy DFA cache limit of 1048576 bytes for the left pattern"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn help_and_version_exit_zero_without_comparing() {
     for flag in ["-h", "--help"] {
         let output = vk(&[flag]);
@@ -172,11 +215,16 @@ fn compilation_limits_can_be_set_or_disabled() {
         "-t",
     ] {
         let output = vk(&[flag, "0", "a", "a"]);
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
-        assert!(output.stdout.is_empty());
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(stderr.contains("left pattern:"), "{stderr}");
-        assert!(stderr.contains("limit"), "{stderr}");
+        if matches!(flag, "--determinize-limit" | "-t") {
+            // Exceeding the determinization limit falls back to a lazy DFA.
+            assert_eq!(output.status.code(), Some(0), "{output:?}");
+        } else {
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(output.stdout.is_empty());
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stderr.contains("left pattern:"), "{stderr}");
+            assert!(stderr.contains("limit"), "{stderr}");
+        }
         for size in ["2097152", "2MB", "2MiB", "none"] {
             assert_comparison(&[flag, size, "ab|ac", "a(b|c)"], 0, "equivalent\n");
         }

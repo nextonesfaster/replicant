@@ -42,6 +42,49 @@ determinization storage. Callers can change these independently through `Compile
 and `Pattern::with_options`. `Some(bytes)` sets a limit; `None` disables it.
 These are separate limits, not a cap on total process memory.
 
+### Lazy DFA fallback
+
+A pattern is first compiled to a full (eager) DFA. If construction fails because
+the DFA or determinization limit is exceeded and `CompileOptions::lazy_fallback`
+is set, the pattern falls back to a lazy DFA (`regex_automata::hybrid`) that
+builds states on demand. Other build errors,
+such as unsupported Unicode word boundaries, are reported without a fallback. If
+the lazy DFA cannot be built either (its minimum cache size exceeds the limit),
+the original error is reported.
+
+The lazy DFA's cache is bounded by `dfa_size_limit`; `None` leaves it unbounded.
+The determinization limit applies only to the full DFA, so exceeding it alone
+always triggers the fallback.
+
+The comparison stores state IDs for every discovered pair, so the lazy DFA used
+for comparison is configured to give up rather than clear its cache, which would
+invalidate those IDs. Running out of cache returns
+`CompareError::CacheLimitExceeded`, naming the pattern and its limit.
+`Pattern::is_match` uses a second lazy DFA over the same NFA that may clear its
+cache, because matching holds only the current state; it remains infallible.
+
+The fallback helps when the patterns differ on a short input: the search stops
+after visiting only the states needed to reach it. It does not help when proving
+equivalence or finding a long counterexample, which visit most reachable states
+anyway. Lazy states also use more memory than eager ones, so a pattern that
+narrowly fits the eager limit can exhaust a lazy cache of the same size. Eager
+compilation is therefore always attempted first, and results are never worse
+than without the fallback. The fallback costs one failed eager build, bounded by
+the compilation limits.
+
+The fallback is opt-in for the library and on by default in the CLI, because it
+changes behaviour that library callers may depend on:
+
+- Oversized patterns no longer fail at compilation, so callers that use the
+  limits to reject expensive input up front would silently stop doing so.
+  Failures move to comparison as `CompareError::CacheLimitExceeded`.
+- `determinize_size_limit` stops being a hard limit on its own.
+- `Pattern::is_match` on a lazy pattern is far slower than on a full DFA.
+  `Pattern::is_lazy` reports which engine was built.
+
+The CLI is run by a person who wants an answer and sees the result, so it
+enables the fallback and offers `--no-lazy-fallback` to turn it off.
+
 `CompileError` distinguishes syntax, NFA construction, and DFA construction
 failures. Each variant holds a diagnostic string; dependency error types are not
 exposed. Diagnostic wording is not a stable interface.
@@ -55,7 +98,8 @@ Comparison defaults to a limit of 100,000 distinct state pairs, including the
 initial pair. `CompareOptions::state_pair_limit` changes or disables this limit
 through `Pattern::is_equivalent_with_options` or `Pattern::compare_with_options`.
 Exceeding it returns
-`CompareError::StateLimitExceeded`. Equivalence is reported only after all
+`CompareError::StateLimitExceeded`; exhausting a lazy DFA cache returns
+`CompareError::CacheLimitExceeded`. Equivalence is reported only after all
 reachable pairs have been explored; finding different acceptance reports
 inequivalence.
 

@@ -9,9 +9,12 @@ use std::{error::Error, fmt};
 use regex_automata::{
     Anchored, Input, MatchKind,
     dfa::{Automaton, StartKind, dense},
+    hybrid,
     nfa::thompson,
-    util::primitives::StateID,
+    util::{primitives::StateID, start},
 };
+
+use compare::{EagerWalk, LazyWalk};
 use regex_syntax::hir::{Hir, Look};
 
 const DEFAULT_COMPILE_SIZE_LIMIT: usize = 10 * 1024 * 1024;
@@ -20,16 +23,51 @@ const DEFAULT_COMPILE_SIZE_LIMIT: usize = 10 * 1024 * 1024;
 ///
 /// Each size limit defaults to 10 MiB. `None` disables the corresponding limit.
 /// The limits apply independently and do not bound total process memory.
+///
+/// By default, a pattern whose full DFA exceeds `dfa_size_limit` or
+/// `determinize_size_limit` fails to compile. Setting
+/// [`lazy_fallback`](Self::lazy_fallback) compiles it to a lazy DFA instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompileOptions {
     /// The size limit, in bytes, for the nondeterministic finite automaton (NFA).
     pub nfa_size_limit: Option<usize>,
     /// The size limit, in bytes, for the deterministic finite automaton (DFA).
-    pub dfa_size_limit: Option<usize>,
-    /// The size limit, in bytes, for auxiliary memory used to construct the DFA.
     ///
-    /// This excludes memory occupied by the DFA itself.
+    /// With [`lazy_fallback`](Self::lazy_fallback), this also limits the lazy
+    /// DFA's cache of states.
+    pub dfa_size_limit: Option<usize>,
+    /// The size limit, in bytes, for auxiliary memory used to construct the
+    /// full DFA.
+    ///
+    /// This excludes memory occupied by the DFA itself. With
+    /// [`lazy_fallback`](Self::lazy_fallback), exceeding it makes the pattern
+    /// fall back to a lazy DFA rather than failing.
     pub determinize_size_limit: Option<usize>,
+    /// Whether to fall back to a lazy DFA when the full DFA exceeds a size
+    /// limit. Defaults to `false`.
+    ///
+    /// A lazy DFA builds only the states a comparison reaches, so patterns too
+    /// large to compile fully can still be compared when they differ on a
+    /// short input. Proving equivalence or finding a long counterexample
+    /// usually needs most states anyway.
+    ///
+    /// The fallback has costs to weigh before enabling it:
+    ///
+    /// - Errors move from compilation to comparison. A pattern that would have
+    ///   failed with [`CompileError`] may compile and then fail with
+    ///   [`CompareError::CacheLimitExceeded`], so the size limits no longer
+    ///   reject expensive patterns up front.
+    /// - [`Pattern::is_match`] is much slower on a lazy pattern than on a full
+    ///   DFA. Use [`Pattern::is_lazy`] to check which one was built.
+    /// - Each fallback first spends up to the compilation limits on a failed
+    ///   full DFA build. Each comparison may then use up to `dfa_size_limit`
+    ///   of cache per lazy pattern.
+    ///
+    /// Compilation still fails if the lazy DFA cannot be built either, for
+    /// example when `dfa_size_limit` is below its minimum cache size. The
+    /// original error is reported. Errors other than size limits, such as
+    /// unsupported Unicode word boundaries, never trigger the fallback.
+    pub lazy_fallback: bool,
 }
 
 impl Default for CompileOptions {
@@ -38,6 +76,7 @@ impl Default for CompileOptions {
             nfa_size_limit: Some(DEFAULT_COMPILE_SIZE_LIMIT),
             dfa_size_limit: Some(DEFAULT_COMPILE_SIZE_LIMIT),
             determinize_size_limit: Some(DEFAULT_COMPILE_SIZE_LIMIT),
+            lazy_fallback: false,
         }
     }
 }
@@ -54,8 +93,34 @@ impl Default for CompileOptions {
 /// [Rust regex syntax]: https://docs.rs/regex/latest/regex/#syntax
 #[derive(Debug)]
 pub struct Pattern {
-    dfa: dense::DFA<Vec<u32>>,
-    start: StateID,
+    engine: Engine,
+}
+
+#[derive(Debug)]
+// Boxing the variants shrinks `Pattern` from ~1.4 KB to 32 bytes but slows
+// eager `is_match` by ~15-25%: LLVM can hoist the transition-table pointer out
+// of the loop when the DFA is reached through `&self`, but not through a `Box`.
+// Patterns are long-lived and own far more heap memory than their inline size.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "boxing measurably slows eager matching; see comment above"
+)]
+enum Engine {
+    /// A fully built DFA.
+    Eager {
+        dfa: dense::DFA<Vec<u32>>,
+        start: StateID,
+    },
+    /// A lazily built DFA, used when the full DFA exceeds a size limit.
+    Lazy {
+        /// Gives up rather than clearing its cache, so that state IDs stored
+        /// during a comparison remain valid.
+        compare: hybrid::dfa::DFA,
+        /// Clears its cache when full. Matching holds one state at a time, so
+        /// it can always continue.
+        search: hybrid::dfa::DFA,
+        cache_limit: Option<usize>,
+    },
 }
 
 impl Pattern {
@@ -88,7 +153,9 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the expression is invalid, uses an unsupported
-    /// feature, or exceeds a configured compilation limit.
+    /// feature, or exceeds a configured compilation limit. With
+    /// [`CompileOptions::lazy_fallback`], exceeding a DFA size limit falls back
+    /// to a lazy DFA instead.
     ///
     /// # Examples
     ///
@@ -129,14 +196,76 @@ impl Pattern {
                     .dfa_size_limit(options.dfa_size_limit)
                     .determinize_size_limit(options.determinize_size_limit),
             )
-            .build_from_nfa(&nfa)
-            .map_err(|error| CompileError::Dfa(error.to_string()))?;
-        // The builder enables anchored starts and has no quit bytes. With no
-        // look-behind byte, this start configuration cannot fail.
-        let start = dfa
-            .start_state_forward(&Input::new("").anchored(Anchored::Yes))
-            .expect("DFA supports anchored matching at the start of input");
-        Ok(Self { dfa, start })
+            .build_from_nfa(&nfa);
+        let engine = match dfa {
+            Ok(dfa) => {
+                // The builder enables anchored starts and has no quit bytes.
+                // With no look-behind byte, this start configuration cannot fail.
+                let start = dfa
+                    .start_state_forward(&Input::new("").anchored(Anchored::Yes))
+                    .expect("DFA supports anchored matching at the start of input");
+                Engine::Eager { dfa, start }
+            }
+            // Only size limits trigger the fallback. Unsupported features,
+            // such as Unicode word boundaries, remain errors.
+            Err(error) if options.lazy_fallback && error.is_size_limit_exceeded() => {
+                Self::lazy(nfa, options.dfa_size_limit)
+                    .ok_or_else(|| CompileError::Dfa(error.to_string()))?
+            }
+            Err(error) => return Err(CompileError::Dfa(error.to_string())),
+        };
+        Ok(Self { engine })
+    }
+
+    /// Builds lazy DFAs whose caches are limited to `cache_limit` bytes.
+    ///
+    /// Returns `None` if the limit is below the minimum the NFA requires.
+    fn lazy(nfa: thompson::NFA, cache_limit: Option<usize>) -> Option<Engine> {
+        let config = hybrid::dfa::Config::new()
+            .match_kind(MatchKind::All)
+            .unicode_word_boundary(false)
+            .cache_capacity(cache_limit.unwrap_or(usize::MAX));
+        let compare = hybrid::dfa::Builder::new()
+            .configure(config.clone().minimum_cache_clear_count(Some(0)))
+            .build_from_nfa(nfa.clone())
+            .ok()?;
+        let search = hybrid::dfa::Builder::new()
+            .configure(config)
+            .build_from_nfa(nfa)
+            .ok()?;
+        Some(Engine::Lazy {
+            compare,
+            search,
+            cache_limit,
+        })
+    }
+
+    /// Returns `true` if the pattern was compiled to a lazy DFA because its full
+    /// DFA exceeded a size limit.
+    ///
+    /// This can only happen when [`CompileOptions::lazy_fallback`] is set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use replicant_regex::{CompileOptions, Pattern};
+    ///
+    /// let options = CompileOptions {
+    ///     lazy_fallback: true,
+    ///     ..CompileOptions::default()
+    /// };
+    /// assert!(!Pattern::with_options("a(b|c)*", &options)?.is_lazy());
+    /// // The full DFA for this pattern has about 2^21 states.
+    /// let large = Pattern::with_options("(a|b)*a(a|b){20}", &options)?;
+    /// assert!(large.is_lazy());
+    /// assert!(large.is_match("abbbbbbbbbbbbbbbbbbbb"));
+    ///
+    /// assert!(Pattern::new("(a|b)*a(a|b){20}").is_err());
+    /// # Ok::<(), replicant_regex::CompileError>(())
+    /// ```
+    #[must_use]
+    pub fn is_lazy(&self) -> bool {
+        matches!(self.engine, Engine::Lazy { .. })
     }
 
     /// Returns `true` if the pattern matches the entire input.
@@ -153,13 +282,35 @@ impl Pattern {
     /// # Ok::<(), replicant_regex::CompileError>(())
     /// ```
     pub fn is_match(&self, input: &str) -> bool {
-        let mut state = self.start;
-        for byte in input.bytes() {
-            state = self.dfa.next_state(state, byte);
+        match &self.engine {
+            Engine::Eager { dfa, start } => {
+                let mut state = *start;
+                for byte in input.bytes() {
+                    state = dfa.next_state(state, byte);
+                }
+                // regex-automata delays acceptance by one transition. End of
+                // input is a distinct symbol, not a byte, and must be checked
+                // even for "".
+                dfa.is_match_state(dfa.next_eoi_state(state))
+            }
+            Engine::Lazy { search, .. } => {
+                // This DFA has no quit bytes and may clear its cache, so its
+                // transitions cannot fail.
+                const INFALLIBLE: &str = "lazy DFA without quit bytes can always continue";
+                let mut cache = search.create_cache();
+                let config = start::Config::new().anchored(Anchored::Yes);
+                let mut state = search.start_state(&mut cache, &config).expect(INFALLIBLE);
+                for byte in input.bytes() {
+                    state = search
+                        .next_state(&mut cache, state, byte)
+                        .expect(INFALLIBLE);
+                }
+                search
+                    .next_eoi_state(&mut cache, state)
+                    .expect(INFALLIBLE)
+                    .is_match()
+            }
         }
-        // regex-automata delays acceptance by one transition. End of input is
-        // a distinct symbol, not a byte, and must be checked even for "".
-        self.dfa.is_match_state(self.dfa.next_eoi_state(state))
     }
 
     /// Returns `true` if both patterns match exactly the same UTF-8 strings.
@@ -169,7 +320,9 @@ impl Pattern {
     ///
     /// # Errors
     ///
-    /// Returns an error if the state pair limit is exceeded.
+    /// Returns an error if the state pair limit is exceeded, or if a pattern
+    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// its cache.
     ///
     /// # Examples
     ///
@@ -193,7 +346,9 @@ impl Pattern {
     ///
     /// # Errors
     ///
-    /// Returns an error if the configured state pair limit is exceeded.
+    /// Returns an error if the configured state pair limit is exceeded, or if a
+    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// exhausts its cache.
     ///
     /// # Examples
     ///
@@ -226,7 +381,9 @@ impl Pattern {
     ///
     /// # Errors
     ///
-    /// Returns an error if the state pair limit is exceeded.
+    /// Returns an error if the state pair limit is exceeded, or if a pattern
+    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// its cache.
     ///
     /// # Examples
     ///
@@ -253,13 +410,49 @@ impl Pattern {
     ///
     /// # Errors
     ///
-    /// Returns an error if the configured state pair limit is exceeded.
+    /// Returns an error if the configured state pair limit is exceeded, or if a
+    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// exhausts its cache.
     pub fn compare_with_options(
         &self,
         other: &Self,
         options: &CompareOptions,
     ) -> Result<Comparison, CompareError> {
-        compare::compare(&self.dfa, self.start, &other.dfa, other.start, options)
+        use Engine::{Eager, Lazy};
+        let eager = |dfa, start: &StateID| EagerWalk { dfa, start: *start };
+        match (&self.engine, &other.engine) {
+            (Eager { dfa: l, start: ls }, Eager { dfa: r, start: rs }) => {
+                compare::compare(eager(l, ls), None, eager(r, rs), None, options)
+            }
+            (
+                Eager { dfa: l, start: ls },
+                Lazy {
+                    compare: r,
+                    cache_limit: rl,
+                    ..
+                },
+            ) => compare::compare(eager(l, ls), None, LazyWalk::new(r), *rl, options),
+            (
+                Lazy {
+                    compare: l,
+                    cache_limit: ll,
+                    ..
+                },
+                Eager { dfa: r, start: rs },
+            ) => compare::compare(LazyWalk::new(l), *ll, eager(r, rs), None, options),
+            (
+                Lazy {
+                    compare: l,
+                    cache_limit: ll,
+                    ..
+                },
+                Lazy {
+                    compare: r,
+                    cache_limit: rl,
+                    ..
+                },
+            ) => compare::compare(LazyWalk::new(l), *ll, LazyWalk::new(r), *rl, options),
+        }
     }
 }
 
@@ -396,24 +589,31 @@ mod tests {
 
     #[test]
     fn compilation_limits_can_be_disabled() {
-        let options = CompileOptions {
+        let pattern = Pattern::with_options("ab|ac", &no_limits()).unwrap();
+        assert!(pattern.is_match("ab"));
+        assert!(!pattern.is_match("abc"));
+    }
+
+    fn no_limits() -> CompileOptions {
+        CompileOptions {
             nfa_size_limit: None,
             dfa_size_limit: None,
             determinize_size_limit: None,
-        };
-        let pattern = Pattern::with_options("ab|ac", &options).unwrap();
-        assert!(pattern.is_match("ab"));
-        assert!(!pattern.is_match("abc"));
+            lazy_fallback: false,
+        }
+    }
+
+    fn with_fallback() -> CompileOptions {
+        CompileOptions {
+            lazy_fallback: true,
+            ..CompileOptions::default()
+        }
     }
 
     #[test]
     fn each_compilation_limit_is_enforced_independently() {
         for stage in 0..3 {
-            let mut options = CompileOptions {
-                nfa_size_limit: None,
-                dfa_size_limit: None,
-                determinize_size_limit: None,
-            };
+            let mut options = no_limits();
             match stage {
                 0 => options.nfa_size_limit = Some(0),
                 1 => options.dfa_size_limit = Some(0),
@@ -427,6 +627,117 @@ mod tests {
             }
             assert!(error.to_string().contains("limit"), "{error}");
         }
+    }
+
+    #[test]
+    fn fallback_cannot_bypass_nfa_or_zero_dfa_limits() {
+        for nfa_limit in [true, false] {
+            let mut options = CompileOptions {
+                lazy_fallback: true,
+                ..no_limits()
+            };
+            if nfa_limit {
+                options.nfa_size_limit = Some(0);
+            } else {
+                // A zero DFA limit also leaves no room for a lazy DFA's cache.
+                options.dfa_size_limit = Some(0);
+            }
+            let error = Pattern::with_options("ab|ac", &options).unwrap_err();
+            if nfa_limit {
+                assert!(matches!(error, CompileError::Nfa(_)), "{error}");
+            } else {
+                assert!(matches!(error, CompileError::Dfa(_)), "{error}");
+            }
+            assert!(error.to_string().contains("limit"), "{error}");
+        }
+    }
+
+    #[test]
+    fn fallback_is_off_by_default() {
+        assert!(!CompileOptions::default().lazy_fallback);
+        let error = Pattern::new("(a|b)*a(a|b){20}").unwrap_err();
+        assert!(matches!(error, CompileError::Dfa(_)), "{error}");
+        assert!(error.to_string().contains("limit"), "{error}");
+    }
+
+    #[test]
+    fn small_patterns_use_a_full_dfa() {
+        let options = with_fallback();
+        assert!(!Pattern::new("a(b|c)*").unwrap().is_lazy());
+        assert!(
+            !Pattern::with_options("a(b|c)*", &options)
+                .unwrap()
+                .is_lazy()
+        );
+        assert!(
+            !Pattern::with_options(r"\w{30}", &options)
+                .unwrap()
+                .is_lazy()
+        );
+    }
+
+    #[test]
+    fn exceeding_a_dfa_size_limit_falls_back_to_a_lazy_dfa() {
+        // The full DFA for this pattern has about 2^21 states.
+        let pattern = Pattern::with_options("(a|b)*a(a|b){20}", &with_fallback()).unwrap();
+        assert!(pattern.is_lazy());
+        let accepted = format!("a{}", "b".repeat(20));
+        for input in [accepted.clone(), format!("bb{accepted}")] {
+            assert!(pattern.is_match(&input), "{input:?}");
+        }
+        for input in ["", "a", &"b".repeat(21), &format!("{accepted}b"), "c"] {
+            assert!(!pattern.is_match(input), "{input:?}");
+        }
+
+        // Exceeding only the determinization limit also falls back.
+        let options = CompileOptions {
+            determinize_size_limit: Some(0),
+            lazy_fallback: true,
+            ..no_limits()
+        };
+        let pattern = Pattern::with_options("ab|ac", &options).unwrap();
+        assert!(pattern.is_lazy());
+        assert!(pattern.is_match("ab"));
+        assert!(!pattern.is_match("abc"));
+    }
+
+    #[test]
+    fn lazy_matching_survives_cache_clears() {
+        // A small cache must be cleared repeatedly while matching long inputs.
+        let options = CompileOptions {
+            dfa_size_limit: Some(256 * 1024),
+            ..with_fallback()
+        };
+        let pattern = Pattern::with_options("(a|b)*a(a|b){20}", &options).unwrap();
+        assert!(pattern.is_lazy());
+        // A pseudo-random input reaches tens of thousands of distinct states:
+        // each one records which of the last 21 characters were `a`.
+        let mut seed = 0x2545_f491_u32;
+        let mut input: String = (0..40_000)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                if seed & 1 == 0 { 'a' } else { 'b' }
+            })
+            .collect();
+        for last in ['a', 'b'] {
+            input.replace_range(input.len() - 21..input.len() - 20, &last.to_string());
+            assert_eq!(pattern.is_match(&input), last == 'a');
+        }
+        input.push('c');
+        assert!(!pattern.is_match(&input));
+    }
+
+    #[test]
+    fn unsupported_features_do_not_fall_back() {
+        let options = CompileOptions {
+            determinize_size_limit: Some(0),
+            lazy_fallback: true,
+            ..no_limits()
+        };
+        let error = Pattern::with_options(r"\bcat\b", &options).unwrap_err();
+        assert!(error.to_string().contains("Unicode word"), "{error}");
     }
 
     #[test]

@@ -65,8 +65,8 @@ Compilation and comparison use these limits by default:
 | Option | Default | Applies to |
 | --- | --- | --- |
 | `-n, --nfa-limit SIZE` | `10MiB` | NFA memory |
-| `-d, --dfa-limit SIZE` | `10MiB` | DFA memory |
-| `-t, --determinize-limit SIZE` | `10MiB` | Auxiliary memory used to build the DFA |
+| `-d, --dfa-limit SIZE` | `10MiB` | DFA memory, or the lazy DFA cache |
+| `-t, --determinize-limit SIZE` | `10MiB` | Auxiliary memory used to build the full DFA |
 | `-s, --state-limit COUNT` | `100000` | Distinct state pairs stored during comparison |
 
 Size values accept whole numbers of bytes or a suffix: `B`, `KB`, `MB`, `GB`,
@@ -81,6 +81,25 @@ vk --dfa-limit 64MiB --state-limit 500000 'ab|ac' 'a(b|c)'
 Use `none` to disable an individual limit. `0` sets a zero limit; it does not
 disable the limit. Exceeding a limit reports an error and exits with status `2`.
 The memory limits cover separate allocations, not total process memory.
+
+If a pattern's full DFA would exceed the DFA or determinization limit, `vk`
+falls back to a lazy DFA that builds only the states the comparison reaches.
+This lets patterns that differ on a short input be compared even when one of
+them is too large to compile fully:
+
+```sh
+$ vk '(a|b)*a(a|b){20}' 'c'
+different
+counterexample: "c"
+matches: right
+```
+
+The lazy DFA's cache is bounded by `--dfa-limit`; running out reports an error.
+Pass `--no-lazy-fallback` to report the compilation limit instead. In the
+library the fallback is off by default; enable it with
+`CompileOptions::lazy_fallback`.
+The fallback does not help when proving equivalence or finding a long
+counterexample, because those need most of the states anyway.
 
 ## Installation
 

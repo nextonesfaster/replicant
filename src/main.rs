@@ -24,6 +24,10 @@ identify which pattern matches it. Length is measured in UTF-8 bytes.
 Memory limits accept bytes or units such as KB, MB, KiB, and MiB (case-sensitive).
 Use 'none' to disable a limit. A value of 0 sets a zero limit.
 
+If a pattern's full DFA exceeds the DFA or determinization limit, vk falls back
+to a lazy DFA that builds only the states the comparison reaches. Its cache is
+bounded by the DFA limit. Use --no-lazy-fallback to fail instead.
+
 Exit status is 0 if equivalent, 1 if different, and 2 on error.
 
 Use '--' before patterns that begin with a hyphen.";
@@ -49,12 +53,15 @@ struct Cli {
     /// NFA size limit (default: 10MiB)
     #[arg(short = 'n', long = "nfa-limit", value_name = "SIZE", value_parser = parse_size_limit)]
     nfa_size_limit: Option<Limit>,
-    /// DFA size limit (default: 10MiB)
+    /// DFA size limit, also bounding the lazy DFA cache (default: 10MiB)
     #[arg(short = 'd', long = "dfa-limit", value_name = "SIZE", value_parser = parse_size_limit)]
     dfa_size_limit: Option<Limit>,
-    /// Auxiliary memory limit for DFA construction (default: 10MiB)
+    /// Auxiliary memory limit for full DFA construction (default: 10MiB)
     #[arg(short = 't', long = "determinize-limit", value_name = "SIZE", value_parser = parse_size_limit)]
     determinize_size_limit: Option<Limit>,
+    /// Fail when a full DFA exceeds a size limit instead of using a lazy DFA
+    #[arg(long)]
+    no_lazy_fallback: bool,
     /// Maximum distinct DFA state pairs, including the initial pair (default: 100000)
     #[arg(short = 's', long = "state-limit", value_name = "COUNT", value_parser = parse_state_limit)]
     state_pair_limit: Option<Limit>,
@@ -90,6 +97,10 @@ fn run(args: Cli) -> Result<ExitCode, String> {
         determinize_size_limit: args
             .determinize_size_limit
             .map_or(defaults.determinize_size_limit, |limit| limit.0),
+        // Unlike the library, the CLI enables the fallback by default: an
+        // answer is more useful than an early error, and the slower matching
+        // it can cause does not apply here.
+        lazy_fallback: !args.no_lazy_fallback,
     };
     let compare_options = CompareOptions {
         state_pair_limit: args
