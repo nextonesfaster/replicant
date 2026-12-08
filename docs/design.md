@@ -9,8 +9,16 @@ is the library and depends only on `regex-automata` and `regex-syntax`. The
 `replicant-cli` package in `cli/` builds `vk`, owns the argument-parsing and
 serialization dependencies (`clap`, `serde`, `serde_json`), and holds the CLI
 integration tests. `scripts/check` fails if the library gains a dependency on
-any of those crates. Both packages share one version number and are released
-together, the library first.
+any of those crates.
+
+The two packages are versioned independently, because their public interfaces
+differ. The library's is its Rust API; the CLI's is its flags, output, JSON
+fields, and exit codes. A breaking change to one is not a breaking change to the
+other, and a release of one does not require a release of the other. The CLI
+depends on the library through a normal version requirement, raised when it
+starts using newer library features. Releases are tagged per package, such as
+`replicant-regex-v0.2.0` and `replicant-cli-v0.2.0`. When a CLI release needs an
+unreleased library version, publish the library first.
 
 ## Matching semantics
 
