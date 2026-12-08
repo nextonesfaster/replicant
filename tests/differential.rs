@@ -149,11 +149,9 @@ impl Compiled {
             .map_err(|error| TestCaseError::fail(format!("regex rejected {source:?}: {error}")))?;
         let eager = Pattern::new(&source)
             .map_err(|error| TestCaseError::fail(format!("rejected {source:?}: {error}")))?;
-        let lazy_options = CompileOptions {
-            determinize_size_limit: Some(0),
-            lazy_fallback: true,
-            ..CompileOptions::default()
-        };
+        let lazy_options = CompileOptions::new()
+            .determinize_size_limit(Some(0))
+            .lazy_fallback(true);
         let lazy = Pattern::with_options(&source, &lazy_options)
             .map_err(|error| TestCaseError::fail(format!("lazy rejected {source:?}: {error}")))?;
         prop_assert!(!eager.is_lazy() && lazy.is_lazy());

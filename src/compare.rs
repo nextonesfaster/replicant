@@ -129,13 +129,24 @@ pub enum Side {
 }
 
 /// Configuration for comparing two patterns.
+///
+/// Options are set with chained methods, each of which takes and returns the
+/// configuration. `get_*` methods read them back.
+///
+/// # Examples
+///
+/// ```
+/// use replicant_regex::{CompareOptions, Pattern};
+///
+/// let options = CompareOptions::new().state_pair_limit(Some(500_000));
+/// let left = Pattern::new("ab|ac")?;
+/// let right = Pattern::new("a(b|c)")?;
+/// assert!(left.is_equivalent_with_options(&right, &options)?);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompareOptions {
-    /// The maximum number of distinct DFA state pairs stored during comparison.
-    ///
-    /// Defaults to 100,000 pairs. The initial pair counts toward the limit.
-    /// `None` disables the limit.
-    pub state_pair_limit: Option<usize>,
+    state_pair_limit: Option<usize>,
 }
 
 impl Default for CompareOptions {
@@ -143,6 +154,31 @@ impl Default for CompareOptions {
         Self {
             state_pair_limit: Some(100_000),
         }
+    }
+}
+
+impl CompareOptions {
+    /// Returns the default configuration. Same as [`Default::default`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the maximum number of distinct DFA state pairs stored during
+    /// comparison.
+    ///
+    /// Defaults to 100,000 pairs. The initial pair counts toward the limit.
+    /// `None` disables the limit.
+    #[must_use]
+    pub fn state_pair_limit(mut self, pairs: Option<usize>) -> Self {
+        self.state_pair_limit = pairs;
+        self
+    }
+
+    /// Returns the state pair limit.
+    #[must_use]
+    pub fn get_state_pair_limit(&self) -> Option<usize> {
+        self.state_pair_limit
     }
 }
 
@@ -605,9 +641,7 @@ mod tests {
     #[test]
     fn zero_limit_cannot_store_the_initial_pair() {
         let pattern = Pattern::new("a").unwrap();
-        let options = CompareOptions {
-            state_pair_limit: Some(0),
-        };
+        let options = CompareOptions::new().state_pair_limit(Some(0));
         assert_eq!(
             pattern.is_equivalent_with_options(&pattern, &options),
             Err(CompareError::StateLimitExceeded { limit: 0 }),
@@ -621,9 +655,7 @@ mod tests {
     #[test]
     fn exhaustion_does_not_report_equivalence_or_inequivalence() {
         let left = Pattern::new("a").unwrap();
-        let options = CompareOptions {
-            state_pair_limit: Some(1),
-        };
+        let options = CompareOptions::new().state_pair_limit(Some(1));
         for right in ["a", "b"] {
             let right = Pattern::new(right).unwrap();
             assert_eq!(
@@ -641,9 +673,7 @@ mod tests {
     fn empty_string_difference_needs_only_the_initial_pair() {
         let left = Pattern::new("").unwrap();
         let right = Pattern::new("a").unwrap();
-        let options = CompareOptions {
-            state_pair_limit: Some(1),
-        };
+        let options = CompareOptions::new().state_pair_limit(Some(1));
         assert!(!left.is_equivalent_with_options(&right, &options).unwrap());
         assert_eq!(
             left.compare_with_options(&right, &options).unwrap(),
@@ -658,9 +688,7 @@ mod tests {
     fn limits_can_be_increased_or_disabled() {
         let left = Pattern::new("(ab|ac)*").unwrap();
         for limit in [Some(100), None] {
-            let options = CompareOptions {
-                state_pair_limit: limit,
-            };
+            let options = CompareOptions::new().state_pair_limit(limit);
             let same = Pattern::new("(a[bc])*").unwrap();
             let different = Pattern::new("a(b|c)*").unwrap();
             assert!(left.is_equivalent_with_options(&same, &options).unwrap());
@@ -756,11 +784,9 @@ mod tests {
 
     fn lazy(pattern: &str) -> Pattern {
         // A zero determinization limit makes every pattern fall back.
-        let options = crate::CompileOptions {
-            determinize_size_limit: Some(0),
-            lazy_fallback: true,
-            ..crate::CompileOptions::default()
-        };
+        let options = crate::CompileOptions::new()
+            .determinize_size_limit(Some(0))
+            .lazy_fallback(true);
         let pattern = Pattern::with_options(pattern, &options).unwrap();
         assert!(pattern.is_lazy());
         pattern
@@ -802,12 +828,10 @@ mod tests {
     #[test]
     fn lazy_dfas_find_shallow_witnesses_beyond_full_dfa_limits() {
         // Smaller limits keep the failed full DFA builds quick.
-        let options = crate::CompileOptions {
-            dfa_size_limit: Some(1024 * 1024),
-            determinize_size_limit: Some(1024 * 1024),
-            lazy_fallback: true,
-            ..crate::CompileOptions::default()
-        };
+        let options = crate::CompileOptions::new()
+            .dfa_size_limit(Some(1024 * 1024))
+            .determinize_size_limit(Some(1024 * 1024))
+            .lazy_fallback(true);
         let blowup = "(a|b)*a(a|b){20}";
         for (left, right, input, matched_by) in [
             (blowup, "c", "c", Side::Right),
@@ -835,16 +859,12 @@ mod tests {
     #[test]
     fn exhausting_a_lazy_cache_is_an_error() {
         // Proving this equivalence needs every one of the ~2^21 states.
-        let options = crate::CompileOptions {
-            dfa_size_limit: Some(1024 * 1024),
-            lazy_fallback: true,
-            ..crate::CompileOptions::default()
-        };
+        let options = crate::CompileOptions::new()
+            .dfa_size_limit(Some(1024 * 1024))
+            .lazy_fallback(true);
         let left = Pattern::with_options("(a|b)*a(a|b){20}", &options).unwrap();
         let right = Pattern::with_options("(?:a|b)*a[ab]{20}", &options).unwrap();
-        let unlimited = CompareOptions {
-            state_pair_limit: None,
-        };
+        let unlimited = CompareOptions::new().state_pair_limit(None);
         let error = left.compare_with_options(&right, &unlimited).unwrap_err();
         assert!(
             matches!(
@@ -864,18 +884,14 @@ mod tests {
 
     #[test]
     fn cache_errors_identify_the_exhausted_pattern() {
-        let small = crate::CompileOptions {
-            dfa_size_limit: Some(256 * 1024),
-            lazy_fallback: true,
-            ..crate::CompileOptions::default()
-        };
+        let small = crate::CompileOptions::new()
+            .dfa_size_limit(Some(256 * 1024))
+            .lazy_fallback(true);
         let large = Pattern::with_options("(a|b)*a(a|b){20}", &small).unwrap();
         // The right side's full DFA is small; only the left side is lazy.
         let eager = Pattern::new("[ab]{21,}").unwrap();
         assert!(large.is_lazy() && !eager.is_lazy());
-        let options = CompareOptions {
-            state_pair_limit: None,
-        };
+        let options = CompareOptions::new().state_pair_limit(None);
         for (left, right, side) in [(&large, &eager, Side::Left), (&eager, &large, Side::Right)] {
             let expected = CompareError::CacheLimitExceeded {
                 side,
@@ -917,9 +933,7 @@ mod tests {
         let small = Pattern::new("abc").unwrap();
         let large = Pattern::new("abc|[a-z]{1000}").unwrap();
         let disjoint = Pattern::new("[0-9]{1000}").unwrap();
-        let options = CompareOptions {
-            state_pair_limit: Some(100),
-        };
+        let options = CompareOptions::new().state_pair_limit(Some(100));
         assert_eq!(
             small.shortest_difference_with_options(&large, &options),
             Ok(None)
@@ -938,17 +952,12 @@ mod tests {
     #[test]
     fn single_region_searches_skip_irrelevant_lazy_pairs() {
         // The right pattern's full DFA has about 2^21 states, so it is lazy.
-        let options = crate::CompileOptions {
-            lazy_fallback: true,
-            ..crate::CompileOptions::default()
-        };
+        let options = crate::CompileOptions::new().lazy_fallback(true);
         let small = Pattern::new("abc").unwrap();
         let large = Pattern::with_options("abc|(a|b)*a(a|b){20}", &options).unwrap();
         let digits = Pattern::new("[0-9]{3}").unwrap();
         assert!(large.is_lazy());
-        let limit = CompareOptions {
-            state_pair_limit: Some(100),
-        };
+        let limit = CompareOptions::new().state_pair_limit(Some(100));
         assert_eq!(
             small.shortest_difference_with_options(&large, &limit),
             Ok(None)
@@ -1008,9 +1017,7 @@ mod tests {
         // over 1,000 pairs, but a left-minus-right string is found at once.
         let left = Pattern::new("[0-9]+").unwrap();
         let right = Pattern::new("[0-9]{1000}").unwrap();
-        let options = CompareOptions {
-            state_pair_limit: Some(100),
-        };
+        let options = CompareOptions::new().state_pair_limit(Some(100));
         assert_eq!(
             left.shortest_difference_with_options(&right, &options),
             Ok(Some("0".to_owned()))

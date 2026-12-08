@@ -15,11 +15,9 @@ struct FinitePattern {
 impl FinitePattern {
     fn new(source: String, language: BTreeSet<String>) -> Self {
         let compiled = Pattern::new(&source).unwrap();
-        let lazy_options = CompileOptions {
-            determinize_size_limit: Some(0),
-            lazy_fallback: true,
-            ..CompileOptions::default()
-        };
+        let lazy_options = CompileOptions::new()
+            .determinize_size_limit(Some(0))
+            .lazy_fallback(true);
         let lazy = Pattern::with_options(&source, &lazy_options).unwrap();
         Self {
             source,
@@ -300,9 +298,7 @@ fn assertions_preserve_whole_string_semantics() {
 fn comparisons_can_be_retried_after_exhausting_the_limit() {
     let left = Pattern::new("abc").unwrap();
     let right = Pattern::new("abd").unwrap();
-    let options = CompareOptions {
-        state_pair_limit: Some(1),
-    };
+    let options = CompareOptions::new().state_pair_limit(Some(1));
     assert!(matches!(
         left.compare_with_options(&right, &options),
         Err(CompareError::StateLimitExceeded { limit: 1 }),

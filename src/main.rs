@@ -127,27 +127,23 @@ fn main() -> ExitCode {
 }
 
 fn run(args: Cli) -> Result<ExitCode, String> {
-    let defaults = CompileOptions::default();
-    let compile_options = CompileOptions {
-        nfa_size_limit: args
-            .nfa_size_limit
-            .map_or(defaults.nfa_size_limit, |limit| limit.0),
-        dfa_size_limit: args
-            .dfa_size_limit
-            .map_or(defaults.dfa_size_limit, |limit| limit.0),
-        determinize_size_limit: args
-            .determinize_size_limit
-            .map_or(defaults.determinize_size_limit, |limit| limit.0),
-        // Unlike the library, the CLI enables the fallback by default: an
-        // answer is more useful than an early error, and the slower matching
-        // it can cause does not apply here.
-        lazy_fallback: !args.no_lazy_fallback,
-    };
-    let compare_options = CompareOptions {
-        state_pair_limit: args
-            .state_pair_limit
-            .map_or(CompareOptions::default().state_pair_limit, |limit| limit.0),
-    };
+    // Unlike the library, the CLI enables the lazy fallback by default: an
+    // answer is more useful than an early error, and the slower matching it
+    // can cause does not apply here.
+    let mut compile_options = CompileOptions::new().lazy_fallback(!args.no_lazy_fallback);
+    if let Some(Limit(bytes)) = args.nfa_size_limit {
+        compile_options = compile_options.nfa_size_limit(bytes);
+    }
+    if let Some(Limit(bytes)) = args.dfa_size_limit {
+        compile_options = compile_options.dfa_size_limit(bytes);
+    }
+    if let Some(Limit(bytes)) = args.determinize_size_limit {
+        compile_options = compile_options.determinize_size_limit(bytes);
+    }
+    let mut compare_options = CompareOptions::new();
+    if let Some(Limit(pairs)) = args.state_pair_limit {
+        compare_options = compare_options.state_pair_limit(pairs);
+    }
     let left = Pattern::with_options(&args.left, &compile_options)
         .map_err(|error| format!("left pattern: {error}"))?;
     let right = Pattern::with_options(&args.right, &compile_options)

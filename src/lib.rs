@@ -23,30 +23,88 @@ const DEFAULT_COMPILE_SIZE_LIMIT: usize = 10 * 1024 * 1024;
 
 /// Configuration for compiling a [`Pattern`].
 ///
+/// Options are set with chained methods, each of which takes and returns the
+/// configuration. `get_*` methods read them back.
+///
 /// Each size limit defaults to 10 MiB. `None` disables the corresponding limit.
 /// The limits apply independently and do not bound total process memory.
 ///
-/// By default, a pattern whose full DFA exceeds `dfa_size_limit` or
-/// `determinize_size_limit` fails to compile. Setting
-/// [`lazy_fallback`](Self::lazy_fallback) compiles it to a lazy DFA instead.
+/// By default, a pattern whose full DFA exceeds the DFA or determinization size
+/// limit fails to compile. [`lazy_fallback`](Self::lazy_fallback) compiles it
+/// to a lazy DFA instead.
+///
+/// # Examples
+///
+/// ```
+/// use replicant_regex::{CompileOptions, Pattern};
+///
+/// let options = CompileOptions::new()
+///     .dfa_size_limit(Some(64 * 1024 * 1024))
+///     .lazy_fallback(true);
+/// assert_eq!(options.get_dfa_size_limit(), Some(64 * 1024 * 1024));
+/// let pattern = Pattern::with_options("a(b|c)*", &options)?;
+/// assert!(pattern.is_match("abc"));
+/// # Ok::<(), replicant_regex::CompileError>(())
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompileOptions {
-    /// The size limit, in bytes, for the nondeterministic finite automaton (NFA).
-    pub nfa_size_limit: Option<usize>,
-    /// The size limit, in bytes, for the deterministic finite automaton (DFA).
+    nfa_size_limit: Option<usize>,
+    dfa_size_limit: Option<usize>,
+    determinize_size_limit: Option<usize>,
+    lazy_fallback: bool,
+}
+
+impl Default for CompileOptions {
+    fn default() -> Self {
+        Self {
+            nfa_size_limit: Some(DEFAULT_COMPILE_SIZE_LIMIT),
+            dfa_size_limit: Some(DEFAULT_COMPILE_SIZE_LIMIT),
+            determinize_size_limit: Some(DEFAULT_COMPILE_SIZE_LIMIT),
+            lazy_fallback: false,
+        }
+    }
+}
+
+impl CompileOptions {
+    /// Returns the default configuration. Same as [`Default::default`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the size limit, in bytes, for the nondeterministic finite
+    /// automaton (NFA). Defaults to 10 MiB; `None` disables it.
+    #[must_use]
+    pub fn nfa_size_limit(mut self, bytes: Option<usize>) -> Self {
+        self.nfa_size_limit = bytes;
+        self
+    }
+
+    /// Sets the size limit, in bytes, for the deterministic finite automaton
+    /// (DFA). Defaults to 10 MiB; `None` disables it.
     ///
     /// With [`lazy_fallback`](Self::lazy_fallback), this also limits the lazy
     /// DFA's cache of states.
-    pub dfa_size_limit: Option<usize>,
-    /// The size limit, in bytes, for auxiliary memory used to construct the
-    /// full DFA.
+    #[must_use]
+    pub fn dfa_size_limit(mut self, bytes: Option<usize>) -> Self {
+        self.dfa_size_limit = bytes;
+        self
+    }
+
+    /// Sets the size limit, in bytes, for auxiliary memory used to construct
+    /// the full DFA. Defaults to 10 MiB; `None` disables it.
     ///
     /// This excludes memory occupied by the DFA itself. With
     /// [`lazy_fallback`](Self::lazy_fallback), exceeding it makes the pattern
     /// fall back to a lazy DFA rather than failing.
-    pub determinize_size_limit: Option<usize>,
-    /// Whether to fall back to a lazy DFA when the full DFA exceeds a size
-    /// limit. Defaults to `false`.
+    #[must_use]
+    pub fn determinize_size_limit(mut self, bytes: Option<usize>) -> Self {
+        self.determinize_size_limit = bytes;
+        self
+    }
+
+    /// Sets whether to fall back to a lazy DFA when the full DFA exceeds a
+    /// size limit. Defaults to `false`.
     ///
     /// A lazy DFA builds only the states a comparison reaches, so patterns too
     /// large to compile fully can still be compared when they differ on a
@@ -62,24 +120,41 @@ pub struct CompileOptions {
     /// - [`Pattern::is_match`] is much slower on a lazy pattern than on a full
     ///   DFA. Use [`Pattern::is_lazy`] to check which one was built.
     /// - Each fallback first spends up to the compilation limits on a failed
-    ///   full DFA build. Each comparison may then use up to `dfa_size_limit`
+    ///   full DFA build. Each comparison may then use up to the DFA size limit
     ///   of cache per lazy pattern.
     ///
     /// Compilation still fails if the lazy DFA cannot be built either, for
-    /// example when `dfa_size_limit` is below its minimum cache size. The
+    /// example when the DFA size limit is below its minimum cache size. The
     /// original error is reported. Errors other than size limits, such as
     /// unsupported Unicode word boundaries, never trigger the fallback.
-    pub lazy_fallback: bool,
-}
+    #[must_use]
+    pub fn lazy_fallback(mut self, yes: bool) -> Self {
+        self.lazy_fallback = yes;
+        self
+    }
 
-impl Default for CompileOptions {
-    fn default() -> Self {
-        Self {
-            nfa_size_limit: Some(DEFAULT_COMPILE_SIZE_LIMIT),
-            dfa_size_limit: Some(DEFAULT_COMPILE_SIZE_LIMIT),
-            determinize_size_limit: Some(DEFAULT_COMPILE_SIZE_LIMIT),
-            lazy_fallback: false,
-        }
+    /// Returns the NFA size limit, in bytes.
+    #[must_use]
+    pub fn get_nfa_size_limit(&self) -> Option<usize> {
+        self.nfa_size_limit
+    }
+
+    /// Returns the DFA size limit, in bytes.
+    #[must_use]
+    pub fn get_dfa_size_limit(&self) -> Option<usize> {
+        self.dfa_size_limit
+    }
+
+    /// Returns the determinization size limit, in bytes.
+    #[must_use]
+    pub fn get_determinize_size_limit(&self) -> Option<usize> {
+        self.determinize_size_limit
+    }
+
+    /// Returns whether the lazy DFA fallback is enabled.
+    #[must_use]
+    pub fn get_lazy_fallback(&self) -> bool {
+        self.lazy_fallback
     }
 }
 
@@ -164,10 +239,7 @@ impl Pattern {
     /// ```
     /// use replicant_regex::{CompileOptions, Pattern};
     ///
-    /// let options = CompileOptions {
-    ///     dfa_size_limit: Some(64 * 1024 * 1024),
-    ///     ..CompileOptions::default()
-    /// };
+    /// let options = CompileOptions::new().dfa_size_limit(Some(64 * 1024 * 1024));
     /// let pattern = Pattern::with_options("a(b|c)*", &options)?;
     /// assert!(pattern.is_match("abc"));
     /// # Ok::<(), replicant_regex::CompileError>(())
@@ -256,10 +328,7 @@ impl Pattern {
     /// ```
     /// use replicant_regex::{CompileOptions, Pattern};
     ///
-    /// let options = CompileOptions {
-    ///     lazy_fallback: true,
-    ///     ..CompileOptions::default()
-    /// };
+    /// let options = CompileOptions::new().lazy_fallback(true);
     /// assert!(!Pattern::with_options("a(b|c)*", &options)?.is_lazy());
     /// // The full DFA for this pattern has about 2^21 states.
     /// let large = Pattern::with_options("(a|b)*a(a|b){20}", &options)?;
@@ -361,9 +430,7 @@ impl Pattern {
     /// ```
     /// use replicant_regex::{CompareOptions, Pattern};
     ///
-    /// let options = CompareOptions {
-    ///     state_pair_limit: Some(1_000_000),
-    /// };
+    /// let options = CompareOptions::new().state_pair_limit(Some(1_000_000));
     /// let left = Pattern::new("a*")?;
     /// let right = Pattern::new("(?:aa*|)")?;
     /// assert!(left.is_equivalent_with_options(&right, &options)?);
@@ -953,9 +1020,11 @@ mod tests {
     #[test]
     fn default_options_preserve_matching() {
         let options = CompileOptions::default();
-        assert_eq!(options.nfa_size_limit, Some(10 * 1024 * 1024));
-        assert_eq!(options.dfa_size_limit, Some(10 * 1024 * 1024));
-        assert_eq!(options.determinize_size_limit, Some(10 * 1024 * 1024));
+        assert_eq!(options.get_nfa_size_limit(), Some(10 * 1024 * 1024));
+        assert_eq!(options.get_dfa_size_limit(), Some(10 * 1024 * 1024));
+        assert_eq!(options.get_determinize_size_limit(), Some(10 * 1024 * 1024));
+        assert!(!options.get_lazy_fallback());
+        assert_eq!(CompileOptions::new(), options);
         let default = Pattern::new("a(b|c)*").unwrap();
         let explicit = Pattern::with_options("a(b|c)*", &options).unwrap();
         for input in ["", "a", "abc", "acbc", "aba"] {
@@ -971,19 +1040,15 @@ mod tests {
     }
 
     fn no_limits() -> CompileOptions {
-        CompileOptions {
-            nfa_size_limit: None,
-            dfa_size_limit: None,
-            determinize_size_limit: None,
-            lazy_fallback: false,
-        }
+        CompileOptions::new()
+            .nfa_size_limit(None)
+            .dfa_size_limit(None)
+            .determinize_size_limit(None)
+            .lazy_fallback(false)
     }
 
     fn with_fallback() -> CompileOptions {
-        CompileOptions {
-            lazy_fallback: true,
-            ..CompileOptions::default()
-        }
+        CompileOptions::new().lazy_fallback(true)
     }
 
     #[test]
@@ -991,9 +1056,9 @@ mod tests {
         for stage in 0..3 {
             let mut options = no_limits();
             match stage {
-                0 => options.nfa_size_limit = Some(0),
-                1 => options.dfa_size_limit = Some(0),
-                _ => options.determinize_size_limit = Some(0),
+                0 => options = options.nfa_size_limit(Some(0)),
+                1 => options = options.dfa_size_limit(Some(0)),
+                _ => options = options.determinize_size_limit(Some(0)),
             }
             let error = Pattern::with_options("ab|ac", &options).unwrap_err();
             if stage == 0 {
@@ -1008,15 +1073,12 @@ mod tests {
     #[test]
     fn fallback_cannot_bypass_nfa_or_zero_dfa_limits() {
         for nfa_limit in [true, false] {
-            let mut options = CompileOptions {
-                lazy_fallback: true,
-                ..no_limits()
-            };
+            let mut options = no_limits().lazy_fallback(true);
             if nfa_limit {
-                options.nfa_size_limit = Some(0);
+                options = options.nfa_size_limit(Some(0));
             } else {
                 // A zero DFA limit also leaves no room for a lazy DFA's cache.
-                options.dfa_size_limit = Some(0);
+                options = options.dfa_size_limit(Some(0));
             }
             let error = Pattern::with_options("ab|ac", &options).unwrap_err();
             if nfa_limit {
@@ -1030,7 +1092,7 @@ mod tests {
 
     #[test]
     fn fallback_is_off_by_default() {
-        assert!(!CompileOptions::default().lazy_fallback);
+        assert!(!CompileOptions::default().get_lazy_fallback());
         let error = Pattern::new("(a|b)*a(a|b){20}").unwrap_err();
         assert!(matches!(error, CompileError::Dfa(_)), "{error}");
         assert!(error.to_string().contains("limit"), "{error}");
@@ -1066,11 +1128,9 @@ mod tests {
         }
 
         // Exceeding only the determinization limit also falls back.
-        let options = CompileOptions {
-            determinize_size_limit: Some(0),
-            lazy_fallback: true,
-            ..no_limits()
-        };
+        let options = no_limits()
+            .determinize_size_limit(Some(0))
+            .lazy_fallback(true);
         let pattern = Pattern::with_options("ab|ac", &options).unwrap();
         assert!(pattern.is_lazy());
         assert!(pattern.is_match("ab"));
@@ -1080,10 +1140,7 @@ mod tests {
     #[test]
     fn lazy_matching_survives_cache_clears() {
         // A small cache must be cleared repeatedly while matching long inputs.
-        let options = CompileOptions {
-            dfa_size_limit: Some(256 * 1024),
-            ..with_fallback()
-        };
+        let options = with_fallback().dfa_size_limit(Some(256 * 1024));
         let pattern = Pattern::with_options("(a|b)*a(a|b){20}", &options).unwrap();
         assert!(pattern.is_lazy());
         // A pseudo-random input reaches tens of thousands of distinct states:
@@ -1107,11 +1164,9 @@ mod tests {
 
     #[test]
     fn unsupported_features_do_not_fall_back() {
-        let options = CompileOptions {
-            determinize_size_limit: Some(0),
-            lazy_fallback: true,
-            ..no_limits()
-        };
+        let options = no_limits()
+            .determinize_size_limit(Some(0))
+            .lazy_fallback(true);
         let error = Pattern::with_options(r"\bcat\b", &options).unwrap_err();
         assert!(error.to_string().contains("Unicode word"), "{error}");
     }
