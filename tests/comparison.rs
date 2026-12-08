@@ -1,7 +1,8 @@
 use std::collections::{BTreeSet, HashSet};
 
 use replicant_regex::{
-    CompareError, CompareOptions, Comparison, CompileOptions, Containment, Pattern, Relation, Side,
+    CompareError, CompareOptions, Comparison, CompileOptions, Containment, DfaKind, Pattern,
+    Relation, Side,
 };
 
 struct FinitePattern {
@@ -15,9 +16,7 @@ struct FinitePattern {
 impl FinitePattern {
     fn new(source: String, language: BTreeSet<String>) -> Self {
         let compiled = Pattern::new(&source).unwrap();
-        let lazy_options = CompileOptions::new()
-            .determinize_size_limit(Some(0))
-            .lazy_fallback(true);
+        let lazy_options = CompileOptions::new().dfa_kind(DfaKind::Lazy);
         let lazy = Pattern::with_options(&source, &lazy_options).unwrap();
         Self {
             source,

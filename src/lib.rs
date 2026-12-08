@@ -29,18 +29,20 @@ const DEFAULT_COMPILE_SIZE_LIMIT: usize = 10 * 1024 * 1024;
 /// Each size limit defaults to 10 MiB. `None` disables the corresponding limit.
 /// The limits apply independently and do not bound total process memory.
 ///
-/// By default, a pattern whose full DFA exceeds the DFA or determinization size
-/// limit fails to compile. [`lazy_fallback`](Self::lazy_fallback) compiles it
-/// to a lazy DFA instead.
+/// By default, patterns are compiled to a full DFA, and exceeding the DFA or
+/// determinization size limit is an error. [`dfa_kind`](Self::dfa_kind)
+/// selects a lazy DFA instead, either as a fallback or always.
 ///
 /// # Examples
 ///
 /// ```
 /// use replicant_regex::{CompileOptions, Pattern};
 ///
+/// use replicant_regex::DfaKind;
+///
 /// let options = CompileOptions::new()
 ///     .dfa_size_limit(Some(64 * 1024 * 1024))
-///     .lazy_fallback(true);
+///     .dfa_kind(DfaKind::Auto);
 /// assert_eq!(options.get_dfa_size_limit(), Some(64 * 1024 * 1024));
 /// let pattern = Pattern::with_options("a(b|c)*", &options)?;
 /// assert!(pattern.is_match("abc"));
@@ -51,7 +53,7 @@ pub struct CompileOptions {
     nfa_size_limit: Option<usize>,
     dfa_size_limit: Option<usize>,
     determinize_size_limit: Option<usize>,
-    lazy_fallback: bool,
+    dfa_kind: DfaKind,
 }
 
 impl Default for CompileOptions {
@@ -60,7 +62,7 @@ impl Default for CompileOptions {
             nfa_size_limit: Some(DEFAULT_COMPILE_SIZE_LIMIT),
             dfa_size_limit: Some(DEFAULT_COMPILE_SIZE_LIMIT),
             determinize_size_limit: Some(DEFAULT_COMPILE_SIZE_LIMIT),
-            lazy_fallback: false,
+            dfa_kind: DfaKind::Full,
         }
     }
 }
@@ -83,8 +85,8 @@ impl CompileOptions {
     /// Sets the size limit, in bytes, for the deterministic finite automaton
     /// (DFA). Defaults to 10 MiB; `None` disables it.
     ///
-    /// With [`lazy_fallback`](Self::lazy_fallback), this also limits the lazy
-    /// DFA's cache of states.
+    /// For a lazy DFA (see [`DfaKind`]), this limits its cache of states
+    /// instead.
     #[must_use]
     pub fn dfa_size_limit(mut self, bytes: Option<usize>) -> Self {
         self.dfa_size_limit = bytes;
@@ -94,42 +96,21 @@ impl CompileOptions {
     /// Sets the size limit, in bytes, for auxiliary memory used to construct
     /// the full DFA. Defaults to 10 MiB; `None` disables it.
     ///
-    /// This excludes memory occupied by the DFA itself. With
-    /// [`lazy_fallback`](Self::lazy_fallback), exceeding it makes the pattern
-    /// fall back to a lazy DFA rather than failing.
+    /// This excludes memory occupied by the DFA itself. With [`DfaKind::Auto`],
+    /// exceeding it makes the pattern fall back to a lazy DFA rather than
+    /// failing. It does not apply to [`DfaKind::Lazy`].
     #[must_use]
     pub fn determinize_size_limit(mut self, bytes: Option<usize>) -> Self {
         self.determinize_size_limit = bytes;
         self
     }
 
-    /// Sets whether to fall back to a lazy DFA when the full DFA exceeds a
-    /// size limit. Defaults to `false`.
+    /// Sets which kind of DFA to compile to. Defaults to [`DfaKind::Full`].
     ///
-    /// A lazy DFA builds only the states a comparison reaches, so patterns too
-    /// large to compile fully can still be compared when they differ on a
-    /// short input. Proving equivalence or finding a long counterexample
-    /// usually needs most states anyway.
-    ///
-    /// The fallback has costs to weigh before enabling it:
-    ///
-    /// - Errors move from compilation to comparison. A pattern that would have
-    ///   failed with [`CompileError`] may compile and then fail with
-    ///   [`CompareError::CacheLimitExceeded`], so the size limits no longer
-    ///   reject expensive patterns up front.
-    /// - [`Pattern::is_match`] is much slower on a lazy pattern than on a full
-    ///   DFA. Use [`Pattern::is_lazy`] to check which one was built.
-    /// - Each fallback first spends up to the compilation limits on a failed
-    ///   full DFA build. Each comparison may then use up to the DFA size limit
-    ///   of cache per lazy pattern.
-    ///
-    /// Compilation still fails if the lazy DFA cannot be built either, for
-    /// example when the DFA size limit is below its minimum cache size. The
-    /// original error is reported. Errors other than size limits, such as
-    /// unsupported Unicode word boundaries, never trigger the fallback.
+    /// See [`DfaKind`] for the trade-offs.
     #[must_use]
-    pub fn lazy_fallback(mut self, yes: bool) -> Self {
-        self.lazy_fallback = yes;
+    pub fn dfa_kind(mut self, kind: DfaKind) -> Self {
+        self.dfa_kind = kind;
         self
     }
 
@@ -151,11 +132,60 @@ impl CompileOptions {
         self.determinize_size_limit
     }
 
-    /// Returns whether the lazy DFA fallback is enabled.
+    /// Returns which kind of DFA patterns are compiled to.
     #[must_use]
-    pub fn get_lazy_fallback(&self) -> bool {
-        self.lazy_fallback
+    pub fn get_dfa_kind(&self) -> DfaKind {
+        self.dfa_kind
     }
+}
+
+/// Which kind of deterministic finite automaton (DFA) a [`Pattern`] is
+/// compiled to.
+///
+/// A full DFA is built up front and then matches and compares quickly. A lazy
+/// DFA builds only the states that matching or a comparison reaches, so a
+/// pattern too large to compile fully can still be compared when the patterns
+/// differ on a short input. Proving equivalence or finding a long
+/// counterexample visits most states anyway, and lazy states use more memory
+/// than full ones, so such comparisons can fail with a lazy DFA where a full
+/// one succeeds.
+///
+/// Lazy DFAs have costs to weigh before choosing them:
+///
+/// - Errors move from compilation to comparison. A pattern that would have
+///   failed with [`CompileError`] may compile and then fail with
+///   [`CompareError::CacheLimitExceeded`], so the size limits no longer reject
+///   expensive patterns up front.
+/// - [`Pattern::is_match`] is much slower on a lazy pattern than on a full
+///   DFA. Use [`Pattern::is_lazy`] to check which one was built.
+/// - Each comparison may use up to the DFA size limit of cache per lazy
+///   pattern.
+///
+/// Errors other than size limits, such as unsupported Unicode word
+/// boundaries, are reported for every kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DfaKind {
+    /// Always build a full DFA. Exceeding the DFA or determinization size
+    /// limit is an error. This is the default.
+    #[default]
+    Full,
+    /// Build a full DFA, and fall back to a lazy DFA if it exceeds the DFA or
+    /// determinization size limit.
+    ///
+    /// Results are never worse than with [`Full`](Self::Full), but each
+    /// fallback first spends up to the compilation limits on the failed full
+    /// build. If the lazy DFA cannot be built either, for example because the
+    /// DFA size limit is below its minimum cache size, the full DFA's error is
+    /// reported.
+    Auto,
+    /// Always build a lazy DFA, skipping the full build.
+    ///
+    /// This avoids the cost of a full build that is expected to fail or is not
+    /// needed, for example when the patterns are expected to differ on a short
+    /// input or the size limits are raised. The determinization size limit does
+    /// not apply.
+    Lazy,
 }
 
 /// A compiled regular expression that matches entire UTF-8 strings.
@@ -231,8 +261,8 @@ impl Pattern {
     ///
     /// Returns an error if the expression is invalid, uses an unsupported
     /// feature, or exceeds a configured compilation limit. With
-    /// [`CompileOptions::lazy_fallback`], exceeding a DFA size limit falls back
-    /// to a lazy DFA instead.
+    /// [`DfaKind::Auto`], exceeding a DFA size limit falls back to a lazy DFA
+    /// instead.
     ///
     /// # Examples
     ///
@@ -265,6 +295,10 @@ impl Pattern {
             )
             .build_from_hir(&hir)
             .map_err(|error| CompileError::Nfa(error.to_string()))?;
+        if options.dfa_kind == DfaKind::Lazy {
+            let engine = Self::lazy(nfa, options.dfa_size_limit).map_err(CompileError::Dfa)?;
+            return Ok(Self { engine });
+        }
         let dfa = dense::Builder::new()
             .configure(
                 dense::Config::new()
@@ -286,9 +320,9 @@ impl Pattern {
             }
             // Only size limits trigger the fallback. Unsupported features,
             // such as Unicode word boundaries, remain errors.
-            Err(error) if options.lazy_fallback && error.is_size_limit_exceeded() => {
+            Err(error) if options.dfa_kind == DfaKind::Auto && error.is_size_limit_exceeded() => {
                 Self::lazy(nfa, options.dfa_size_limit)
-                    .ok_or_else(|| CompileError::Dfa(error.to_string()))?
+                    .map_err(|_| CompileError::Dfa(error.to_string()))?
             }
             Err(error) => return Err(CompileError::Dfa(error.to_string())),
         };
@@ -297,8 +331,9 @@ impl Pattern {
 
     /// Builds lazy DFAs whose caches are limited to `cache_limit` bytes.
     ///
-    /// Returns `None` if the limit is below the minimum the NFA requires.
-    fn lazy(nfa: thompson::NFA, cache_limit: Option<usize>) -> Option<Engine> {
+    /// Fails with a diagnostic if the limit is below the minimum the NFA
+    /// requires or the pattern uses an unsupported feature.
+    fn lazy(nfa: thompson::NFA, cache_limit: Option<usize>) -> Result<Engine, String> {
         let config = hybrid::dfa::Config::new()
             .match_kind(MatchKind::All)
             .unicode_word_boundary(false)
@@ -306,29 +341,31 @@ impl Pattern {
         let compare = hybrid::dfa::Builder::new()
             .configure(config.clone().minimum_cache_clear_count(Some(0)))
             .build_from_nfa(nfa.clone())
-            .ok()?;
+            .map_err(|error| error.to_string())?;
         let search = hybrid::dfa::Builder::new()
             .configure(config)
             .build_from_nfa(nfa)
-            .ok()?;
-        Some(Engine::Lazy {
+            .map_err(|error| error.to_string())?;
+        Ok(Engine::Lazy {
             compare,
             search,
             cache_limit,
         })
     }
 
-    /// Returns `true` if the pattern was compiled to a lazy DFA because its full
-    /// DFA exceeded a size limit.
+    /// Returns `true` if the pattern was compiled to a lazy DFA.
     ///
-    /// This can only happen when [`CompileOptions::lazy_fallback`] is set.
+    /// This happens with [`DfaKind::Lazy`], and with [`DfaKind::Auto`] when the
+    /// full DFA exceeds a size limit.
     ///
     /// # Examples
     ///
     /// ```
     /// use replicant_regex::{CompileOptions, Pattern};
     ///
-    /// let options = CompileOptions::new().lazy_fallback(true);
+    /// use replicant_regex::DfaKind;
+    ///
+    /// let options = CompileOptions::new().dfa_kind(DfaKind::Auto);
     /// assert!(!Pattern::with_options("a(b|c)*", &options)?.is_lazy());
     /// // The full DFA for this pattern has about 2^21 states.
     /// let large = Pattern::with_options("(a|b)*a(a|b){20}", &options)?;
@@ -336,6 +373,9 @@ impl Pattern {
     /// assert!(large.is_match("abbbbbbbbbbbbbbbbbbbb"));
     ///
     /// assert!(Pattern::new("(a|b)*a(a|b){20}").is_err());
+    ///
+    /// let lazy = CompileOptions::new().dfa_kind(DfaKind::Lazy);
+    /// assert!(Pattern::with_options("a(b|c)*", &lazy)?.is_lazy());
     /// # Ok::<(), replicant_regex::CompileError>(())
     /// ```
     #[must_use]
@@ -396,7 +436,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the state pair limit is exceeded, or if a pattern
-    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// compiled to a lazy DFA (see [`DfaKind`]) exhausts
     /// its cache.
     ///
     /// # Examples
@@ -422,7 +462,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the configured state pair limit is exceeded, or if a
-    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// pattern compiled to a lazy DFA (see [`DfaKind`])
     /// exhausts its cache.
     ///
     /// # Examples
@@ -455,7 +495,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the state pair limit is exceeded, or if a pattern
-    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// compiled to a lazy DFA (see [`DfaKind`]) exhausts
     /// its cache.
     ///
     /// # Examples
@@ -484,7 +524,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the configured state pair limit is exceeded, or if a
-    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// pattern compiled to a lazy DFA (see [`DfaKind`])
     /// exhausts its cache.
     pub fn compare_with_options(
         &self,
@@ -526,7 +566,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the state pair limit is exceeded, or if a pattern
-    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// compiled to a lazy DFA (see [`DfaKind`]) exhausts
     /// its cache. No partial result is returned.
     ///
     /// # Examples
@@ -558,7 +598,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the configured state pair limit is exceeded, or if a
-    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// pattern compiled to a lazy DFA (see [`DfaKind`])
     /// exhausts its cache. No partial result is returned.
     pub fn relate_with_options(
         &self,
@@ -596,7 +636,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the state pair limit is exceeded, or if a pattern
-    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// compiled to a lazy DFA (see [`DfaKind`]) exhausts
     /// its cache.
     ///
     /// # Examples
@@ -624,7 +664,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the configured state pair limit is exceeded, or if a
-    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// pattern compiled to a lazy DFA (see [`DfaKind`])
     /// exhausts its cache.
     pub fn shortest_difference_with_options(
         &self,
@@ -654,7 +694,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the state pair limit is exceeded, or if a pattern
-    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// compiled to a lazy DFA (see [`DfaKind`]) exhausts
     /// its cache.
     ///
     /// # Examples
@@ -682,7 +722,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the configured state pair limit is exceeded, or if a
-    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// pattern compiled to a lazy DFA (see [`DfaKind`])
     /// exhausts its cache.
     pub fn shortest_intersection_with_options(
         &self,
@@ -711,7 +751,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the state pair limit is exceeded, or if a pattern
-    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// compiled to a lazy DFA (see [`DfaKind`]) exhausts
     /// its cache. An error does not mean the answer is `false`.
     ///
     /// # Examples
@@ -738,7 +778,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the configured state pair limit is exceeded, or if a
-    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// pattern compiled to a lazy DFA (see [`DfaKind`])
     /// exhausts its cache.
     pub fn is_subset_with_options(
         &self,
@@ -759,7 +799,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the state pair limit is exceeded, or if a pattern
-    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// compiled to a lazy DFA (see [`DfaKind`]) exhausts
     /// its cache. An error does not mean the answer is `false`.
     ///
     /// # Examples
@@ -785,7 +825,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the configured state pair limit is exceeded, or if a
-    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// pattern compiled to a lazy DFA (see [`DfaKind`])
     /// exhausts its cache.
     pub fn is_superset_with_options(
         &self,
@@ -817,7 +857,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the state pair limit is exceeded, or if a pattern
-    /// compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`]) exhausts
+    /// compiled to a lazy DFA (see [`DfaKind`]) exhausts
     /// its cache. An error does not mean the answer is `false`.
     ///
     /// # Examples
@@ -842,7 +882,7 @@ impl Pattern {
     /// # Errors
     ///
     /// Returns an error if the configured state pair limit is exceeded, or if a
-    /// pattern compiled to a lazy DFA (see [`CompileOptions::lazy_fallback`])
+    /// pattern compiled to a lazy DFA (see [`DfaKind`])
     /// exhausts its cache.
     pub fn is_disjoint_with_options(
         &self,
@@ -1023,7 +1063,7 @@ mod tests {
         assert_eq!(options.get_nfa_size_limit(), Some(10 * 1024 * 1024));
         assert_eq!(options.get_dfa_size_limit(), Some(10 * 1024 * 1024));
         assert_eq!(options.get_determinize_size_limit(), Some(10 * 1024 * 1024));
-        assert!(!options.get_lazy_fallback());
+        assert_eq!(options.get_dfa_kind(), DfaKind::Full);
         assert_eq!(CompileOptions::new(), options);
         let default = Pattern::new("a(b|c)*").unwrap();
         let explicit = Pattern::with_options("a(b|c)*", &options).unwrap();
@@ -1044,11 +1084,11 @@ mod tests {
             .nfa_size_limit(None)
             .dfa_size_limit(None)
             .determinize_size_limit(None)
-            .lazy_fallback(false)
+            .dfa_kind(DfaKind::Full)
     }
 
     fn with_fallback() -> CompileOptions {
-        CompileOptions::new().lazy_fallback(true)
+        CompileOptions::new().dfa_kind(DfaKind::Auto)
     }
 
     #[test]
@@ -1073,7 +1113,7 @@ mod tests {
     #[test]
     fn fallback_cannot_bypass_nfa_or_zero_dfa_limits() {
         for nfa_limit in [true, false] {
-            let mut options = no_limits().lazy_fallback(true);
+            let mut options = no_limits().dfa_kind(DfaKind::Auto);
             if nfa_limit {
                 options = options.nfa_size_limit(Some(0));
             } else {
@@ -1092,10 +1132,45 @@ mod tests {
 
     #[test]
     fn fallback_is_off_by_default() {
-        assert!(!CompileOptions::default().get_lazy_fallback());
+        assert_eq!(CompileOptions::default().get_dfa_kind(), DfaKind::Full);
         let error = Pattern::new("(a|b)*a(a|b){20}").unwrap_err();
         assert!(matches!(error, CompileError::Dfa(_)), "{error}");
         assert!(error.to_string().contains("limit"), "{error}");
+    }
+
+    #[test]
+    fn lazy_kind_skips_the_full_dfa() {
+        let lazy = CompileOptions::new().dfa_kind(DfaKind::Lazy);
+        let pattern = Pattern::with_options("ab|ac", &lazy).unwrap();
+        assert!(pattern.is_lazy());
+        assert!(pattern.is_match("ab"));
+        assert!(!pattern.is_match("abc"));
+        // The determinization limit only applies to full DFAs.
+        let unlimited = lazy.clone().determinize_size_limit(Some(0));
+        assert!(
+            Pattern::with_options("ab|ac", &unlimited)
+                .unwrap()
+                .is_lazy()
+        );
+        // A pattern whose full DFA has about 2^21 states compiles directly.
+        let large = Pattern::with_options("(a|b)*a(a|b){20}", &lazy).unwrap();
+        assert!(large.is_lazy());
+        assert!(large.is_match(&format!("a{}", "b".repeat(20))));
+    }
+
+    #[test]
+    fn lazy_kind_still_enforces_limits_and_features() {
+        let lazy = CompileOptions::new().dfa_kind(DfaKind::Lazy);
+        let error =
+            Pattern::with_options("ab|ac", &lazy.clone().nfa_size_limit(Some(0))).unwrap_err();
+        assert!(matches!(error, CompileError::Nfa(_)), "{error}");
+        // A zero DFA size limit leaves no room for the cache.
+        let error =
+            Pattern::with_options("ab|ac", &lazy.clone().dfa_size_limit(Some(0))).unwrap_err();
+        assert!(matches!(error, CompileError::Dfa(_)), "{error}");
+        let error = Pattern::with_options(r"\bcat\b", &lazy).unwrap_err();
+        assert!(matches!(error, CompileError::Dfa(_)), "{error}");
+        assert!(error.to_string().contains("Unicode word"), "{error}");
     }
 
     #[test]
@@ -1130,7 +1205,7 @@ mod tests {
         // Exceeding only the determinization limit also falls back.
         let options = no_limits()
             .determinize_size_limit(Some(0))
-            .lazy_fallback(true);
+            .dfa_kind(DfaKind::Auto);
         let pattern = Pattern::with_options("ab|ac", &options).unwrap();
         assert!(pattern.is_lazy());
         assert!(pattern.is_match("ab"));
@@ -1166,7 +1241,7 @@ mod tests {
     fn unsupported_features_do_not_fall_back() {
         let options = no_limits()
             .determinize_size_limit(Some(0))
-            .lazy_fallback(true);
+            .dfa_kind(DfaKind::Auto);
         let error = Pattern::with_options(r"\bcat\b", &options).unwrap_err();
         assert!(error.to_string().contains("Unicode word"), "{error}");
     }

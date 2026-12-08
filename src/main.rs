@@ -5,9 +5,9 @@ use std::{
     process::ExitCode,
 };
 
-use clap::{ArgGroup, Parser};
+use clap::{ArgGroup, Parser, ValueEnum};
 use replicant_regex::{
-    CompareOptions, Comparison, CompileOptions, Containment, Pattern, Relation, Side,
+    CompareOptions, Comparison, CompileOptions, Containment, DfaKind, Pattern, Relation, Side,
 };
 use serde::Serialize;
 
@@ -32,9 +32,10 @@ stop at the first counterexample.
 Memory limits accept bytes or units such as KB, MB, KiB, and MiB (case-sensitive).
 Use 'none' to disable a limit. A value of 0 sets a zero limit.
 
-If a pattern's full DFA exceeds the DFA or determinization limit, vk falls back
-to a lazy DFA that builds only the states the comparison reaches. Its cache is
-bounded by the DFA limit. Use --no-lazy-fallback to fail instead.
+By default (--dfa auto), if a pattern's full DFA exceeds the DFA or
+determinization limit, vk falls back to a lazy DFA that builds only the states
+the comparison reaches. Its cache is bounded by the DFA limit. --dfa full
+reports the limit instead, and --dfa lazy skips the full DFA.
 
 Exit status is 0 if the patterns are equivalent (or the checked property holds
 with --subset or --disjoint), 1 if not, and 2 on error.
@@ -78,12 +79,32 @@ struct Cli {
     /// Auxiliary memory limit for full DFA construction (default: 10MiB)
     #[arg(short = 't', long = "determinize-limit", value_name = "SIZE", value_parser = parse_size_limit)]
     determinize_size_limit: Option<Limit>,
-    /// Fail when a full DFA exceeds a size limit instead of using a lazy DFA
-    #[arg(long)]
-    no_lazy_fallback: bool,
+    /// Kind of DFA to compile patterns to
+    #[arg(long, value_enum, value_name = "KIND", default_value_t = DfaArg::Auto)]
+    dfa: DfaArg,
     /// Maximum distinct DFA state pairs, including the initial pair (default: 100000)
     #[arg(short = 's', long = "state-limit", value_name = "COUNT", value_parser = parse_state_limit)]
     state_pair_limit: Option<Limit>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum DfaArg {
+    /// Build full DFAs; exceeding a size limit is an error
+    Full,
+    /// Build full DFAs, falling back to lazy DFAs when they exceed a size limit
+    Auto,
+    /// Build lazy DFAs only, skipping the full DFAs
+    Lazy,
+}
+
+impl From<DfaArg> for DfaKind {
+    fn from(arg: DfaArg) -> Self {
+        match arg {
+            DfaArg::Full => Self::Full,
+            DfaArg::Auto => Self::Auto,
+            DfaArg::Lazy => Self::Lazy,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -127,10 +148,10 @@ fn main() -> ExitCode {
 }
 
 fn run(args: Cli) -> Result<ExitCode, String> {
-    // Unlike the library, the CLI enables the lazy fallback by default: an
-    // answer is more useful than an early error, and the slower matching it
-    // can cause does not apply here.
-    let mut compile_options = CompileOptions::new().lazy_fallback(!args.no_lazy_fallback);
+    // Unlike the library, the CLI defaults to `auto`: an answer is more useful
+    // than an early error, and the slower matching it can cause does not apply
+    // here.
+    let mut compile_options = CompileOptions::new().dfa_kind(args.dfa.into());
     if let Some(Limit(bytes)) = args.nfa_size_limit {
         compile_options = compile_options.nfa_size_limit(bytes);
     }

@@ -136,8 +136,9 @@ Use `none` to disable an individual limit. `0` sets a zero limit; it does not
 disable the limit. Exceeding a limit reports an error and exits with status `2`.
 The memory limits cover separate allocations, not total process memory.
 
-If a pattern's full DFA would exceed the DFA or determinization limit, `vk`
-falls back to a lazy DFA that builds only the states the comparison reaches.
+By default (`--dfa auto`), if a pattern's full DFA would exceed the DFA or
+determinization limit, `vk` falls back to a lazy DFA that builds only the
+states the comparison reaches.
 This lets patterns that differ on a short input be compared even when one of
 them is too large to compile fully:
 
@@ -149,11 +150,26 @@ matches: right
 ```
 
 The lazy DFA's cache is bounded by `--dfa-limit`; running out reports an error.
-Pass `--no-lazy-fallback` to report the compilation limit instead. In the
-library the fallback is off by default; enable it with
-`CompileOptions::lazy_fallback`.
 The fallback does not help when proving equivalence or finding a long
 counterexample, because those need most of the states anyway.
+
+`--dfa` selects the kind of DFA:
+
+| `--dfa` | Behaviour |
+| --- | --- |
+| `auto` (default) | Full DFA, falling back to a lazy DFA when it exceeds a size limit |
+| `full` | Full DFA only; exceeding a size limit is an error |
+| `lazy` | Lazy DFA only, skipping the full build |
+
+`--dfa lazy` avoids a full build that is expected to fail, which matters most
+when the limits are raised. For example, with 1 GiB limits,
+`vk x '(a|b)*a(a|b){20}'` spends 1.3 s and 417 MB on a full build that fails
+before falling back, while `--dfa lazy` answers immediately in 3 MB. It can
+fail where a full DFA succeeds, because lazy states use more memory, so it suits
+patterns expected to differ on a short input.
+
+In the library, patterns use a full DFA unless `CompileOptions::dfa_kind` selects
+`DfaKind::Auto` or `DfaKind::Lazy`.
 
 ## Installation
 

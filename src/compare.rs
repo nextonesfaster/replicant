@@ -784,9 +784,7 @@ mod tests {
 
     fn lazy(pattern: &str) -> Pattern {
         // A zero determinization limit makes every pattern fall back.
-        let options = crate::CompileOptions::new()
-            .determinize_size_limit(Some(0))
-            .lazy_fallback(true);
+        let options = crate::CompileOptions::new().dfa_kind(crate::DfaKind::Lazy);
         let pattern = Pattern::with_options(pattern, &options).unwrap();
         assert!(pattern.is_lazy());
         pattern
@@ -831,7 +829,7 @@ mod tests {
         let options = crate::CompileOptions::new()
             .dfa_size_limit(Some(1024 * 1024))
             .determinize_size_limit(Some(1024 * 1024))
-            .lazy_fallback(true);
+            .dfa_kind(crate::DfaKind::Auto);
         let blowup = "(a|b)*a(a|b){20}";
         for (left, right, input, matched_by) in [
             (blowup, "c", "c", Side::Right),
@@ -861,7 +859,7 @@ mod tests {
         // Proving this equivalence needs every one of the ~2^21 states.
         let options = crate::CompileOptions::new()
             .dfa_size_limit(Some(1024 * 1024))
-            .lazy_fallback(true);
+            .dfa_kind(crate::DfaKind::Auto);
         let left = Pattern::with_options("(a|b)*a(a|b){20}", &options).unwrap();
         let right = Pattern::with_options("(?:a|b)*a[ab]{20}", &options).unwrap();
         let unlimited = CompareOptions::new().state_pair_limit(None);
@@ -886,7 +884,7 @@ mod tests {
     fn cache_errors_identify_the_exhausted_pattern() {
         let small = crate::CompileOptions::new()
             .dfa_size_limit(Some(256 * 1024))
-            .lazy_fallback(true);
+            .dfa_kind(crate::DfaKind::Auto);
         let large = Pattern::with_options("(a|b)*a(a|b){20}", &small).unwrap();
         // The right side's full DFA is small; only the left side is lazy.
         let eager = Pattern::new("[ab]{21,}").unwrap();
@@ -952,7 +950,7 @@ mod tests {
     #[test]
     fn single_region_searches_skip_irrelevant_lazy_pairs() {
         // The right pattern's full DFA has about 2^21 states, so it is lazy.
-        let options = crate::CompileOptions::new().lazy_fallback(true);
+        let options = crate::CompileOptions::new().dfa_kind(crate::DfaKind::Auto);
         let small = Pattern::new("abc").unwrap();
         let large = Pattern::with_options("abc|(a|b)*a(a|b){20}", &options).unwrap();
         let digits = Pattern::new("[0-9]{3}").unwrap();

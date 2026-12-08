@@ -44,7 +44,7 @@ disables it. These are separate limits, not a cap on total process memory.
 
 `CompileOptions` and `CompareOptions` have private fields. Options are set with
 chained methods that take and return the configuration
-(`CompileOptions::new().dfa_size_limit(Some(n)).lazy_fallback(true)`) and read
+(`CompileOptions::new().dfa_size_limit(Some(n)).dfa_kind(DfaKind::Auto)`) and read
 with `get_*` methods. This follows the `Config` types in `regex-automata` and
 the Rust API Guidelines (private fields, C-STRUCT-PRIVATE; builders,
 C-BUILDER), so new options can be added in a compatible release. Public fields
@@ -52,19 +52,25 @@ would make every new option a breaking change, and `#[non_exhaustive]` would
 prevent callers from writing struct literals at all, even with
 `..Default::default()`.
 
-### Lazy DFA fallback
+### DFA kinds and the lazy fallback
 
-A pattern is first compiled to a full (eager) DFA. If construction fails because
-the DFA or determinization limit is exceeded and `CompileOptions::lazy_fallback`
-is set, the pattern falls back to a lazy DFA (`regex_automata::hybrid`) that
-builds states on demand. Other build errors,
-such as unsupported Unicode word boundaries, are reported without a fallback. If
-the lazy DFA cannot be built either (its minimum cache size exceeds the limit),
-the original error is reported.
+`CompileOptions::dfa_kind` selects one of three `DfaKind`s:
 
-The lazy DFA's cache is bounded by `dfa_size_limit`; `None` leaves it unbounded.
-The determinization limit applies only to the full DFA, so exceeding it alone
-always triggers the fallback.
+- `Full` (the library default) builds a full (eager) DFA. Exceeding the DFA or
+  determinization limit is a compile error.
+- `Auto` builds a full DFA first. If construction fails because the DFA or
+  determinization limit is exceeded, the pattern falls back to a lazy DFA
+  (`regex_automata::hybrid`) that builds states on demand. Other build errors,
+  such as unsupported Unicode word boundaries, are reported without a fallback.
+  If the lazy DFA cannot be built either (its minimum cache size exceeds the
+  limit), the full DFA's error is reported.
+- `Lazy` builds only the lazy DFA, skipping the full build. Build errors from
+  the lazy DFA are reported directly.
+
+The lazy DFA's cache is bounded by the DFA size limit; `None` leaves it
+unbounded. The determinization limit applies only to the full DFA, so under
+`Auto` exceeding it alone always triggers the fallback, and under `Lazy` it is
+unused.
 
 The comparison stores state IDs for every discovered pair, so the lazy DFA used
 for comparison is configured to give up rather than clear its cache, which would
@@ -73,27 +79,38 @@ invalidate those IDs. Running out of cache returns
 `Pattern::is_match` uses a second lazy DFA over the same NFA that may clear its
 cache, because matching holds only the current state; it remains infallible.
 
-The fallback helps when the patterns differ on a short input: the search stops
+A lazy DFA helps when the patterns differ on a short input: the search stops
 after visiting only the states needed to reach it. It does not help when proving
 equivalence or finding a long counterexample, which visit most reachable states
 anyway. Lazy states also use more memory than eager ones, so a pattern that
-narrowly fits the eager limit can exhaust a lazy cache of the same size. Eager
-compilation is therefore always attempted first, and results are never worse
-than without the fallback. The fallback costs one failed eager build, bounded by
-the compilation limits.
+narrowly fits the eager limit can exhaust a lazy cache of the same size. `Auto`
+therefore always attempts the full DFA first, and its results are never worse
+than `Full`'s. Each fallback costs one failed eager build, bounded by the
+compilation limits.
 
-The fallback is opt-in for the library and on by default in the CLI, because it
-changes behaviour that library callers may depend on:
+That cost is what `Lazy` avoids. Measured with release builds, comparing `x`
+against `(a|b)*a(a|b){20}` (about 2^21 full DFA states) takes 0.06 s under
+`Auto` at the default limits and 0.008 s under `Lazy`. With both limits raised
+to 1 GiB, `Auto` spends 1.3 s and 417 MB on the failed full build, while `Lazy`
+needs a few megabytes. In exchange, `Lazy` can fail where a full DFA succeeds:
+`(?i)\w{60}` and `\w{60}` are proven equivalent with full DFAs but exhaust a
+10 MiB lazy cache.
+
+`DfaKind` replaces a boolean fallback flag because there are three real
+choices. It is `#[non_exhaustive]` so that further kinds can be added.
+
+Lazy DFAs are opt-in for the library and `auto` is the default in the CLI,
+because they change behaviour that library callers may depend on:
 
 - Oversized patterns no longer fail at compilation, so callers that use the
   limits to reject expensive input up front would silently stop doing so.
   Failures move to comparison as `CompareError::CacheLimitExceeded`.
-- `determinize_size_limit` stops being a hard limit on its own.
+- The determinization limit stops being a hard limit on its own.
 - `Pattern::is_match` on a lazy pattern is far slower than on a full DFA.
   `Pattern::is_lazy` reports which engine was built.
 
 The CLI is run by a person who wants an answer and sees the result, so it
-enables the fallback and offers `--no-lazy-fallback` to turn it off.
+defaults to `--dfa auto` and offers `--dfa full` and `--dfa lazy`.
 
 `CompileError` distinguishes syntax, NFA construction, and DFA construction
 failures. Each variant holds a diagnostic string; dependency error types are not
