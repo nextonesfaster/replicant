@@ -131,10 +131,10 @@ fn large_patterns_fall_back_to_a_lazy_dfa() {
 }
 
 #[test]
-fn no_lazy_fallback_reports_compile_limits() {
+fn dfa_full_reports_compile_limits() {
     for args in [
-        &["--no-lazy-fallback", "(a|b)*a(a|b){20}", "c"][..],
-        &["--no-lazy-fallback", "-t", "0", "a", "a"],
+        &["--dfa", "full", "(a|b)*a(a|b){20}", "c"][..],
+        &["--dfa=full", "-t", "0", "a", "a"],
     ] {
         let output = vk(args);
         assert_eq!(output.status.code(), Some(2), "{output:?}");
@@ -142,6 +142,34 @@ fn no_lazy_fallback_reports_compile_limits() {
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(stderr.contains("left pattern:"), "{stderr}");
         assert!(stderr.contains("limit"), "{stderr}");
+    }
+}
+
+#[test]
+fn dfa_kinds_give_the_same_answers() {
+    for dfa in ["full", "auto", "lazy"] {
+        assert_comparison(&["--dfa", dfa, "ab|ac", "a(b|c)"], 0, "equivalent\n");
+        assert_comparison(
+            &["--dfa", dfa, "foo", ".*foo.*"],
+            1,
+            "different\ncounterexample: \"afoo\"\nmatches: right\n",
+        );
+    }
+    // Lazy DFAs skip the full build, so the determinization limit is unused.
+    assert_comparison(&["--dfa", "lazy", "-t", "0", "a", "a"], 0, "equivalent\n");
+    assert_comparison(
+        &["--dfa", "lazy", "(a|b)*a(a|b){20}", "c"],
+        1,
+        "different\ncounterexample: \"c\"\nmatches: right\n",
+    );
+}
+
+#[test]
+fn invalid_dfa_kinds_exit_two() {
+    for args in [&["--dfa", "eager", "a", "a"][..], &["--dfa", "a", "a"]] {
+        let output = vk(args);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty());
     }
 }
 

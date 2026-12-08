@@ -9,7 +9,9 @@
 use std::sync::OnceLock;
 
 use proptest::{prelude::*, test_runner::TestCaseError};
-use replicant_regex::{CompareOptions, Comparison, CompileOptions, Counterexample, Pattern, Side};
+use replicant_regex::{
+    CompareOptions, Comparison, CompileOptions, Counterexample, DfaKind, Pattern, Side,
+};
 
 /// Every string over {a, b} up to this length is checked.
 const MAX_LEN: usize = 8;
@@ -149,9 +151,7 @@ impl Compiled {
             .map_err(|error| TestCaseError::fail(format!("regex rejected {source:?}: {error}")))?;
         let eager = Pattern::new(&source)
             .map_err(|error| TestCaseError::fail(format!("rejected {source:?}: {error}")))?;
-        let lazy_options = CompileOptions::new()
-            .determinize_size_limit(Some(0))
-            .lazy_fallback(true);
+        let lazy_options = CompileOptions::new().dfa_kind(DfaKind::Lazy);
         let lazy = Pattern::with_options(&source, &lazy_options)
             .map_err(|error| TestCaseError::fail(format!("lazy rejected {source:?}: {error}")))?;
         prop_assert!(!eager.is_lazy() && lazy.is_lazy());
