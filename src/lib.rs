@@ -8,8 +8,9 @@
 //! automata, not from sampling inputs, so "equivalent" means equivalent for every
 //! possible input.
 //!
-//! The `vk` command-line tool, built with the default `cli` feature, exposes the
-//! same comparisons; see the [README] for its usage.
+//! The `vk` command-line tool, in the separate [`replicant-cli`] package,
+//! exposes the same comparisons; see the [README] for its usage. This crate does
+//! not depend on it.
 //!
 //! # Quick start
 //!
@@ -184,12 +185,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! # Features
-//!
-//! - `cli` (default): builds the `vk` binary and enables its dependencies. The
-//!   library does not need it; depend on the crate with
-//!   `default-features = false` to leave it out.
-//!
+//! [`replicant-cli`]: https://crates.io/crates/replicant-cli
 //! [README]: https://github.com/nextonesfaster/replicant#readme
 //! [Rust regex syntax]: https://docs.rs/regex/latest/regex/#syntax
 //! [`regex::Regex::is_match`]: https://docs.rs/regex/latest/regex/struct.Regex.html#method.is_match

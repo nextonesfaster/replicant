@@ -1,0 +1,21 @@
+[package]
+name = "replicant-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "vk: compare regular expressions from the command line, with shortest counterexamples"
+license.workspace = true
+repository.workspace = true
+readme = "../README.md"
+keywords = ["regex", "cli", "equivalence", "automata", "counterexample"]
+categories = ["command-line-utilities", "text-processing"]
+
+[[bin]]
+name = "vk"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+replicant-regex.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
