@@ -1,7 +1,8 @@
 # Replicant
 
 [![CI](https://github.com/nextonesfaster/replicant/actions/workflows/ci.yml/badge.svg)](https://github.com/nextonesfaster/replicant/actions/workflows/ci.yml)
-[![crates.io](https://img.shields.io/crates/v/replicant-regex.svg)](https://crates.io/crates/replicant-regex)
+[![replicant-regex on crates.io](https://img.shields.io/crates/v/replicant-regex.svg?label=replicant-regex)](https://crates.io/crates/replicant-regex)
+[![replicant-cli on crates.io](https://img.shields.io/crates/v/replicant-cli.svg?label=replicant-cli)](https://crates.io/crates/replicant-cli)
 [![docs.rs](https://docs.rs/replicant-regex/badge.svg)](https://docs.rs/replicant-regex)
 [![License](https://img.shields.io/crates/l/replicant-regex.svg)](#license)
 
@@ -13,10 +14,12 @@ come from the patterns' automata, not from sampling inputs.
 
 Replicant is available as both:
 
-- **A command-line tool, `vk`,** in the `replicant-cli` package. Install it
+- **A command-line tool, `vk`,** in the
+  [`replicant-cli`](https://crates.io/crates/replicant-cli) package. Install it
   with `cargo install --locked replicant-cli`; see [Usage](#usage).
-- **A Rust library, `replicant-regex`,** with no CLI dependencies. See
-  [Library](#library) and the
+- **A Rust library,
+  [`replicant-regex`](https://crates.io/crates/replicant-regex),** with no CLI
+  dependencies. See [Library](#library) and the
   [API documentation](https://docs.rs/replicant-regex).
 
 ## Usage
