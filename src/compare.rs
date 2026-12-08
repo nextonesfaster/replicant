@@ -31,6 +31,94 @@ pub struct Counterexample {
     pub matched_by: Side,
 }
 
+/// How the languages of two patterns relate, with a shortest example of each
+/// region of their Venn diagram.
+///
+/// Each field is `None` exactly when its region is empty. Examples are chosen
+/// as described for [`Counterexample`]: shortest in UTF-8 bytes, ties broken
+/// toward readable strings.
+///
+/// Returned by [`Pattern::relate`](crate::Pattern::relate).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Relation {
+    /// A shortest string matched by the left pattern but not the right.
+    pub left_minus_right: Option<String>,
+    /// A shortest string matched by the right pattern but not the left.
+    pub right_minus_left: Option<String>,
+    /// A shortest string matched by both patterns.
+    pub intersection: Option<String>,
+}
+
+impl Relation {
+    /// Returns how the two languages are related by inclusion.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use replicant_regex::{Containment, Pattern};
+    ///
+    /// let left = Pattern::new("ab")?;
+    /// let right = Pattern::new("ab|ac")?;
+    /// assert_eq!(left.relate(&right)?.containment(), Containment::Subset);
+    /// assert_eq!(right.relate(&left)?.containment(), Containment::Superset);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn containment(&self) -> Containment {
+        match (&self.left_minus_right, &self.right_minus_left) {
+            (None, None) => Containment::Equal,
+            (None, Some(_)) => Containment::Subset,
+            (Some(_), None) => Containment::Superset,
+            (Some(_), Some(_)) => Containment::Incomparable,
+        }
+    }
+
+    /// Returns `true` if no string is matched by both patterns.
+    ///
+    /// This is independent of [`containment`](Self::containment). A pattern
+    /// that matches nothing is disjoint from every pattern and also a subset
+    /// of it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use replicant_regex::{Containment, Pattern};
+    ///
+    /// let relation = Pattern::new("a+")?.relate(&Pattern::new("b+")?)?;
+    /// assert!(relation.is_disjoint());
+    /// assert_eq!(relation.containment(), Containment::Incomparable);
+    ///
+    /// // `[a&&b]` matches nothing.
+    /// let relation = Pattern::new("[a&&b]")?.relate(&Pattern::new("a")?)?;
+    /// assert!(relation.is_disjoint());
+    /// assert_eq!(relation.containment(), Containment::Subset);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn is_disjoint(&self) -> bool {
+        self.intersection.is_none()
+    }
+}
+
+/// How two languages are related by inclusion.
+///
+/// Exactly one variant holds for any pair of patterns. Whether the patterns
+/// share any string is a separate question, answered by
+/// [`Relation::is_disjoint`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Containment {
+    /// Both patterns match exactly the same strings.
+    Equal,
+    /// Every string matched by the left pattern is matched by the right, which
+    /// matches at least one more.
+    Subset,
+    /// Every string matched by the right pattern is matched by the left, which
+    /// matches at least one more.
+    Superset,
+    /// Each pattern matches a string that the other does not.
+    Incomparable,
+}
+
 /// A pattern's position in a comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -124,6 +212,10 @@ pub(crate) trait Walk {
     fn next(&mut self, state: Self::State, byte: u8) -> Result<Self::State, Exhausted>;
     /// Whether an input ending in `state` is accepted.
     fn accepts(&mut self, state: Self::State) -> Result<bool, Exhausted>;
+    /// Whether no input reaching `state` can be extended to an accepted one.
+    ///
+    /// May return `false` for some such states; it is only used to prune.
+    fn is_dead(&self, state: Self::State) -> bool;
 }
 
 /// A fully built DFA. Its transitions never fail.
@@ -147,6 +239,10 @@ impl Walk for EagerWalk<'_> {
         // regex-automata delays acceptance by one transition. End of input is
         // a distinct symbol, not a byte, and must be checked even for "".
         Ok(self.dfa.is_match_state(self.dfa.next_eoi_state(state)))
+    }
+
+    fn is_dead(&self, state: StateID) -> bool {
+        self.dfa.is_dead_state(state)
     }
 }
 
@@ -193,19 +289,77 @@ impl Walk for LazyWalk<'_> {
             .map_err(|_| Exhausted)?;
         Ok(eoi.is_match())
     }
+
+    fn is_dead(&self, state: LazyStateID) -> bool {
+        state.is_dead()
+    }
+}
+
+/// The regions of two languages' Venn diagram.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Regions {
+    pub(crate) left_minus_right: bool,
+    pub(crate) right_minus_left: bool,
+    pub(crate) intersection: bool,
+}
+
+impl Regions {
+    pub(crate) const DIFFERENCES: Self = Self {
+        left_minus_right: true,
+        right_minus_left: true,
+        intersection: false,
+    };
+    pub(crate) const ALL: Self = Self {
+        left_minus_right: true,
+        right_minus_left: true,
+        intersection: true,
+    };
+
+    fn any(self) -> bool {
+        self.left_minus_right || self.right_minus_left || self.intersection
+    }
+
+    /// Whether a pair whose states are alive as given can still reach a
+    /// string in one of these regions.
+    fn reachable(self, left_alive: bool, right_alive: bool) -> bool {
+        (self.left_minus_right && left_alive)
+            || (self.right_minus_left && right_alive)
+            || (self.intersection && left_alive && right_alive)
+    }
+}
+
+/// What a search should find.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Goal {
+    /// Regions to find a shortest example of.
+    pub(crate) regions: Regions,
+    /// Stop at the first example instead of searching for every region.
+    pub(crate) first_only: bool,
+}
+
+/// Shortest examples found by a search.
+///
+/// A wanted region that is `None` is empty, unless the search stopped early
+/// because [`Goal::first_only`] was set.
+#[derive(Debug, Default)]
+pub(crate) struct Found {
+    pub(crate) left_minus_right: Option<String>,
+    pub(crate) right_minus_left: Option<String>,
+    pub(crate) intersection: Option<String>,
 }
 
 /// Explores pairs of states in breadth-first order.
 ///
 /// `left_limit` and `right_limit` are the lazy cache limits reported if the
 /// corresponding walk is exhausted.
-pub(crate) fn compare<L: Walk, R: Walk>(
+pub(crate) fn search<L: Walk, R: Walk>(
     mut left_walk: L,
     left_limit: Option<usize>,
     mut right_walk: R,
     right_limit: Option<usize>,
     options: &CompareOptions,
-) -> Result<Comparison, CompareError> {
+    goal: Goal,
+) -> Result<Found, CompareError> {
     if options.state_pair_limit == Some(0) {
         return Err(CompareError::StateLimitExceeded { limit: 0 });
     }
@@ -218,6 +372,13 @@ pub(crate) fn compare<L: Walk, R: Walk>(
         limit: right_limit,
     };
 
+    let mut found = Found::default();
+    // Regions still to be found.
+    let mut missing = goal.regions;
+    if !missing.any() {
+        return Ok(found);
+    }
+
     let start = (
         left_walk.start().map_err(left_exhausted)?,
         right_walk.start().map_err(right_exhausted)?,
@@ -228,20 +389,35 @@ pub(crate) fn compare<L: Walk, R: Walk>(
         predecessor: None,
     }];
     // Appending successors and visiting nodes in insertion order gives BFS.
+    // Each region's first example is therefore its smallest.
     let mut index = 0;
     while index < nodes.len() {
         let (left, right) = nodes[index].states;
         let left_accepts = left_walk.accepts(left).map_err(left_exhausted)?;
         let right_accepts = right_walk.accepts(right).map_err(right_exhausted)?;
-        if left_accepts != right_accepts {
-            return Ok(Comparison::Different(Counterexample {
-                input: reconstruct(&nodes, index),
-                matched_by: if left_accepts {
-                    Side::Left
-                } else {
-                    Side::Right
-                },
-            }));
+        let region = match (left_accepts, right_accepts) {
+            (true, false) => Some((&mut missing.left_minus_right, &mut found.left_minus_right)),
+            (false, true) => Some((&mut missing.right_minus_left, &mut found.right_minus_left)),
+            (true, true) => Some((&mut missing.intersection, &mut found.intersection)),
+            (false, false) => None,
+        };
+        if let Some((wanted, example)) = region
+            && *wanted
+        {
+            *wanted = false;
+            *example = Some(reconstruct(&nodes, index));
+            if goal.first_only || !missing.any() {
+                return Ok(found);
+            }
+        }
+
+        // Skip pairs that cannot lead to a missing region. A dead state stays
+        // dead, so the pair's successors could not either.
+        let left_alive = !left_walk.is_dead(left);
+        let right_alive = !right_walk.is_dead(right);
+        if !missing.reachable(left_alive, right_alive) {
+            index += 1;
+            continue;
         }
 
         // Patterns can only accept valid UTF-8, so invalid byte strings
@@ -249,8 +425,8 @@ pub(crate) fn compare<L: Walk, R: Walk>(
         // possible UTF-8 string, including multibyte characters.
         //
         // Expanding successors in a fixed order makes BFS discover each pair
-        // first through the smallest path under that order. The first
-        // distinguishing pair therefore yields the smallest shortest witness.
+        // first through the smallest path under that order. The first pair in
+        // a region therefore yields the smallest shortest example.
         for &byte in &BYTE_ORDER {
             let next = (
                 left_walk.next(left, byte).map_err(left_exhausted)?,
@@ -273,7 +449,7 @@ pub(crate) fn compare<L: Walk, R: Walk>(
         index += 1;
     }
 
-    Ok(Comparison::Equivalent)
+    Ok(found)
 }
 
 /// Every byte, most readable first. Ties between equally short witnesses are
@@ -701,13 +877,211 @@ mod tests {
             state_pair_limit: None,
         };
         for (left, right, side) in [(&large, &eager, Side::Left), (&eager, &large, Side::Right)] {
+            let expected = CompareError::CacheLimitExceeded {
+                side,
+                limit: Some(256 * 1024),
+            };
             assert_eq!(
                 left.compare_with_options(right, &options),
-                Err(CompareError::CacheLimitExceeded {
-                    side,
-                    limit: Some(256 * 1024),
-                }),
+                Err(expected.clone())
             );
+            assert_eq!(
+                left.relate_with_options(right, &options),
+                Err(expected.clone())
+            );
+        }
+        // `eager` is a superset of `large`, and proving it needs all of the
+        // states of `large`, the right pattern here. Errors must name it.
+        assert_eq!(
+            eager.is_superset_with_options(&large, &options),
+            Err(CompareError::CacheLimitExceeded {
+                side: Side::Right,
+                limit: Some(256 * 1024),
+            })
+        );
+        // Proving `large` is a subset of `eager` needs all of its states.
+        assert_eq!(
+            large.shortest_difference_with_options(&eager, &options),
+            Err(CompareError::CacheLimitExceeded {
+                side: Side::Left,
+                limit: Some(256 * 1024),
+            })
+        );
+    }
+
+    #[test]
+    fn single_region_searches_skip_irrelevant_pairs() {
+        // The right pattern's DFA has over 1,000 states, but once the left
+        // pattern's DFA is dead, no string in the left minus the right or in
+        // the intersection can follow.
+        let small = Pattern::new("abc").unwrap();
+        let large = Pattern::new("abc|[a-z]{1000}").unwrap();
+        let disjoint = Pattern::new("[0-9]{1000}").unwrap();
+        let options = CompareOptions {
+            state_pair_limit: Some(100),
+        };
+        assert_eq!(
+            small.shortest_difference_with_options(&large, &options),
+            Ok(None)
+        );
+        assert_eq!(
+            small.shortest_intersection_with_options(&disjoint, &options),
+            Ok(None)
+        );
+        // Finding right-minus-left strings must follow the right pattern alone.
+        assert_eq!(
+            small.relate_with_options(&large, &options),
+            Err(CompareError::StateLimitExceeded { limit: 100 })
+        );
+    }
+
+    #[test]
+    fn single_region_searches_skip_irrelevant_lazy_pairs() {
+        // The right pattern's full DFA has about 2^21 states, so it is lazy.
+        let options = crate::CompileOptions {
+            lazy_fallback: true,
+            ..crate::CompileOptions::default()
+        };
+        let small = Pattern::new("abc").unwrap();
+        let large = Pattern::with_options("abc|(a|b)*a(a|b){20}", &options).unwrap();
+        let digits = Pattern::new("[0-9]{3}").unwrap();
+        assert!(large.is_lazy());
+        let limit = CompareOptions {
+            state_pair_limit: Some(100),
+        };
+        assert_eq!(
+            small.shortest_difference_with_options(&large, &limit),
+            Ok(None)
+        );
+        assert_eq!(
+            digits.shortest_intersection_with_options(&large, &limit),
+            Ok(None)
+        );
+        assert_eq!(
+            large.shortest_intersection_with_options(&digits, &limit),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn swapping_patterns_mirrors_results() {
+        for (left, right) in [
+            ("foo", ".*foo.*"),
+            (r"\w", "[a-z]"),
+            ("a*", "aa*|b"),
+            ("[0-9]+", "[0-9]{1,2}"),
+            (".+", "[^a]+"),
+            ("a*b*", "b*a*"),
+            ("(?i)ab", "a[bB]"),
+            ("é+", "(?:é|e\u{301})+"),
+        ] {
+            let left = Pattern::new(left).unwrap();
+            let right = Pattern::new(right).unwrap();
+            let forward = left.relate(&right).unwrap();
+            let backward = right.relate(&left).unwrap();
+            assert_eq!(backward.left_minus_right, forward.right_minus_left);
+            assert_eq!(backward.right_minus_left, forward.left_minus_right);
+            assert_eq!(backward.intersection, forward.intersection);
+            assert_eq!(
+                left.shortest_intersection(&right).unwrap(),
+                right.shortest_intersection(&left).unwrap()
+            );
+            let mirrored = match left.compare(&right).unwrap() {
+                Comparison::Equivalent => Comparison::Equivalent,
+                Comparison::Different(Counterexample { input, matched_by }) => {
+                    Comparison::Different(Counterexample {
+                        input,
+                        matched_by: match matched_by {
+                            Side::Left => Side::Right,
+                            Side::Right => Side::Left,
+                        },
+                    })
+                }
+            };
+            assert_eq!(right.compare(&left).unwrap(), mirrored);
+        }
+    }
+
+    #[test]
+    fn single_region_searches_stop_at_the_first_example() {
+        // Proving `[0-9]{1000}` has no common string with `[0-9]+` would need
+        // over 1,000 pairs, but a left-minus-right string is found at once.
+        let left = Pattern::new("[0-9]+").unwrap();
+        let right = Pattern::new("[0-9]{1000}").unwrap();
+        let options = CompareOptions {
+            state_pair_limit: Some(100),
+        };
+        assert_eq!(
+            left.shortest_difference_with_options(&right, &options),
+            Ok(Some("0".to_owned()))
+        );
+        assert_eq!(
+            right.shortest_difference_with_options(&left, &options),
+            Err(CompareError::StateLimitExceeded { limit: 100 })
+        );
+    }
+
+    #[test]
+    fn relations_report_each_region() {
+        for (left, right, left_minus_right, right_minus_left, intersection, containment) in [
+            (
+                "ab",
+                "ab|ac",
+                None,
+                Some("ac"),
+                Some("ab"),
+                Containment::Subset,
+            ),
+            (
+                "ab|ac",
+                "ab",
+                Some("ac"),
+                None,
+                Some("ab"),
+                Containment::Superset,
+            ),
+            (
+                "a(b|c)",
+                "ab|ac",
+                None,
+                None,
+                Some("ab"),
+                Containment::Equal,
+            ),
+            (
+                "a+",
+                "b+",
+                Some("a"),
+                Some("b"),
+                None,
+                Containment::Incomparable,
+            ),
+            ("[a&&b]", "a", None, Some("a"), None, Containment::Subset),
+            ("[a&&b]", "[a&&b]", None, None, None, Containment::Equal),
+            (
+                "a*",
+                "aa*|b",
+                Some(""),
+                Some("b"),
+                Some("a"),
+                Containment::Incomparable,
+            ),
+        ] {
+            let relation = Pattern::new(left)
+                .unwrap()
+                .relate(&Pattern::new(right).unwrap())
+                .unwrap();
+            assert_eq!(
+                relation,
+                Relation {
+                    left_minus_right: left_minus_right.map(str::to_owned),
+                    right_minus_left: right_minus_left.map(str::to_owned),
+                    intersection: intersection.map(str::to_owned),
+                },
+                "{left:?} vs {right:?}"
+            );
+            assert_eq!(relation.containment(), containment, "{left:?} vs {right:?}");
+            assert_eq!(relation.is_disjoint(), intersection.is_none());
         }
     }
 
