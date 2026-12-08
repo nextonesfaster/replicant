@@ -1,7 +1,22 @@
 # Replicant
 
+[![CI](https://github.com/nextonesfaster/replicant/actions/workflows/ci.yml/badge.svg)](https://github.com/nextonesfaster/replicant/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/replicant-regex.svg)](https://crates.io/crates/replicant-regex)
+[![docs.rs](https://docs.rs/replicant-regex/badge.svg)](https://docs.rs/replicant-regex)
+[![License](https://img.shields.io/crates/l/replicant-regex.svg)](#license)
+
 Replicant checks whether two regular expressions match exactly the same strings.
-When they differ, it finds a shortest counterexample.
+When they differ, it finds a shortest counterexample. It can also tell whether
+one pattern matches a subset of the other's strings, whether the two share any
+string, and show a shortest example of each difference. Answers are exact: they
+come from the patterns' automata, not from sampling inputs.
+
+Replicant is available as both:
+
+- **A command-line tool, `vk`.** Install it with
+  `cargo install --locked replicant-regex`; see [Usage](#usage).
+- **A Rust library, `replicant-regex`.** See [Library](#library) and the
+  [API documentation](https://docs.rs/replicant-regex).
 
 ## Usage
 
