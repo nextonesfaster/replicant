@@ -215,6 +215,33 @@ replaces those fields with `containment`, `disjoint`, `left_minus_right`, `right
 and `intersection`. `--subset` and `--disjoint` use `holds` and
 `counterexample`.
 
+## Testing
+
+Unit and integration tests check specific behaviour. Three broader checks
+guard correctness:
+
+- **Finite-language oracle** (`tests/comparison.rs`). About 90 patterns without
+  repetition are built alongside their exact languages. For every ordered
+  pair, each method must return exactly the shortest, most readable example
+  computed from set operations, on eager and lazy engines.
+- **Differential tests** (`tests/differential.rs`). Random pairs of patterns
+  over the alphabet {a, b} use repetition, alternation, empty and never-matching
+  expressions, `^`, `$`, and ASCII word boundaries. Pairs are mixed so that
+  every containment and disjointness combination occurs. Because the patterns
+  only match strings of `a` and `b`, enumerating all such strings up to length
+  8 is an exact oracle up to that length. Membership comes from the `regex`
+  crate, whose matching engines are independent of the DFAs built here. Every
+  `is_match` result and every method's result is checked against it, on eager,
+  lazy, and mixed engines. Examples longer than 8 bytes are checked for
+  membership in their region. Both crates use `regex-syntax`, so parsing is not
+  independently tested.
+- **Mutation checks.** Changes to the search, the readable ordering, pruning,
+  acceptance at end of input, and engine-specific matching were made
+  deliberately during development, and the tests above caught them. Removing
+  the end anchor added during compilation is not caught, because matching and
+  comparison only check acceptance at end of input; the anchor does not change
+  any result.
+
 ## Approach
 
 Compile each expression into a deterministic finite automaton (DFA), enforcing

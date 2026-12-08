@@ -227,6 +227,18 @@ To test the library without CLI dependencies:
 cargo test --no-default-features
 ```
 
+`tests/differential.rs` generates random pattern pairs and checks every
+comparison method against the [`regex`](https://crates.io/crates/regex) crate.
+It runs 512 cases by default; set `PROPTEST_CASES` for a longer run:
+
+```sh
+PROPTEST_CASES=50000 cargo test --release --test differential
+```
+
+A failing case is shrunk to a minimal pair of patterns, and its seed is saved
+in `tests/differential.proptest-regressions` so it is retried on later runs.
+Commit that file along with the fix.
+
 Run the formatting, compilation, and Clippy checks with:
 
 ```sh

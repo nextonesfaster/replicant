@@ -37,3 +37,7 @@ regex-automata = { version = "0.4", default-features = false, features = [
 regex-syntax = "0.8"
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+regex = "1"

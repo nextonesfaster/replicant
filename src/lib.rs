@@ -179,6 +179,10 @@ impl Pattern {
         // Anchor the parsed expression instead of wrapping its source. In
         // extended mode, a trailing comment could otherwise swallow the end
         // anchor. Absolute anchors also remain absolute under multiline mode.
+        //
+        // Matching and comparison only check acceptance at end of input, so
+        // the end anchor does not change any result. It is kept so that the
+        // DFA itself has whole-string semantics; removing it passes all tests.
         let hir = Hir::concat(vec![Hir::look(Look::Start), hir, Hir::look(Look::End)]);
         let nfa = thompson::Compiler::new()
             .configure(
