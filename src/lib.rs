@@ -1,4 +1,198 @@
-//! Whole-string regular expressions for language comparison.
+//! Compare regular expressions by the strings they match.
+//!
+//! This crate decides whether two regular expressions match exactly the same
+//! strings and, when they do not, finds a shortest string that tells them apart.
+//! It also answers how they relate: whether one matches a subset of the other's
+//! strings, whether they share any string, and a shortest example of each
+//! difference. Answers are exact. They come from exploring the patterns'
+//! automata, not from sampling inputs, so "equivalent" means equivalent for every
+//! possible input.
+//!
+//! The `vk` command-line tool, built with the default `cli` feature, exposes the
+//! same comparisons; see the [README] for its usage.
+//!
+//! # Quick start
+//!
+//! ```
+//! use replicant_regex::{Comparison, Counterexample, Pattern, Side};
+//!
+//! let old = Pattern::new(r"[0-9]{3}-[0-9]{4}")?;
+//! let new = Pattern::new(r"\d{3}-\d{4}")?;
+//!
+//! // `\d` matches any Unicode decimal digit, not just ASCII ones.
+//! assert_eq!(
+//!     old.compare(&new)?,
+//!     Comparison::Different(Counterexample {
+//!         input: "000-000٠".to_owned(),
+//!         matched_by: Side::Right,
+//!     }),
+//! );
+//!
+//! // The new pattern accepts everything the old one did, and more.
+//! assert!(old.is_subset(&new)?);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # What you can ask
+//!
+//! Every comparison method is called on one [`Pattern`] (the *left* pattern)
+//! with another as its argument (the *right* pattern).
+//!
+//! | Question | Method | Answer |
+//! | --- | --- | --- |
+//! | Does this string match? | [`Pattern::is_match`] | `bool` |
+//! | Do they match the same strings? | [`Pattern::is_equivalent`] | `bool` |
+//! | …and if not, where do they differ? | [`Pattern::compare`] | [`Comparison`], with a shortest [`Counterexample`] |
+//! | How do they relate overall? | [`Pattern::relate`] | [`Relation`]: a shortest example of the left minus the right, the right minus the left, and the intersection |
+//! | Is every left string a right string? | [`Pattern::is_subset`], [`Pattern::shortest_difference`] | `bool`, or a shortest string in the left minus the right |
+//! | Is every right string a left string? | [`Pattern::is_superset`] | `bool` |
+//! | Do they share any string? | [`Pattern::is_disjoint`], [`Pattern::shortest_intersection`] | `bool`, or a shortest common string |
+//!
+//! [`Relation::containment`] summarizes inclusion as [`Containment::Equal`],
+//! [`Subset`](Containment::Subset), [`Superset`](Containment::Superset), or
+//! [`Incomparable`](Containment::Incomparable). Whether the patterns share a
+//! string is a separate question, answered by [`Relation::is_disjoint`]: a
+//! pattern that matches nothing is both a subset of every pattern and disjoint
+//! from it.
+//!
+//! ```
+//! use replicant_regex::{Containment, Pattern};
+//!
+//! let ab = Pattern::new("ab")?;
+//! let ab_or_ac = Pattern::new("ab|ac")?;
+//! let relation = ab.relate(&ab_or_ac)?;
+//! assert_eq!(relation.containment(), Containment::Subset);
+//! assert_eq!(relation.left_minus_right, None);
+//! assert_eq!(relation.right_minus_left.as_deref(), Some("ac"));
+//! assert_eq!(relation.intersection.as_deref(), Some("ab"));
+//! assert!(!relation.is_disjoint());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! [`Pattern::compare`] and the single-property methods stop at the first
+//! example they need, so a difference is usually found quickly. Proving that no
+//! example exists, for instance that two patterns are equivalent or that one is
+//! a subset of the other, explores every relevant pair of states.
+//! [`Pattern::relate`] looks for all three regions at once and only stops early
+//! if it finds an example of each.
+//!
+//! # Matching semantics
+//!
+//! A pattern matches a string only if it matches the *entire* string, as with
+//! Python's `re.fullmatch` or Java's `String::matches`, even without `^` and `$`.
+//! This differs from [`regex::Regex::is_match`], which matches anywhere in the
+//! input. Inputs are UTF-8 strings, and comparisons consider every UTF-8 string.
+//!
+//! Patterns use [Rust regex syntax], with the meanings that syntax gives them:
+//!
+//! - `.` does not match `\n` unless the `s` flag is set, as in `(?s:.)`.
+//! - `\d`, `\w`, `\s`, and case-insensitive matching are Unicode-aware unless the
+//!   `u` flag is cleared, as in `(?-u:\w)`.
+//! - `^` and `$` match only at the start and end of the input unless the `m`
+//!   flag is set.
+//! - Strings are compared as sequences of code points without Unicode
+//!   normalization, so a precomposed `é` and `e` followed by a combining accent
+//!   are different strings.
+//!
+//! ```
+//! use replicant_regex::{Comparison, Pattern};
+//!
+//! let pattern = Pattern::new("ab|ac")?;
+//! assert!(pattern.is_match("ab"));
+//! assert!(!pattern.is_match("xab")); // must match the whole input
+//!
+//! let dot = Pattern::new(".")?;
+//! let any = Pattern::new("(?s:.)")?;
+//! let Comparison::Different(example) = dot.compare(&any)? else { unreachable!() };
+//! assert_eq!(example.input, "\n");
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! Some features cannot be expressed by a finite automaton, or not over every
+//! UTF-8 string, and are rejected with a [`CompileError`]: backreferences,
+//! lookaround, Unicode word boundaries, and patterns that can match invalid
+//! UTF-8. ASCII word boundaries are supported as `(?-u:\b)` and `(?-u:\B)`.
+//!
+//! ```
+//! use replicant_regex::Pattern;
+//!
+//! assert!(Pattern::new(r"\bcat\b").is_err());
+//! assert!(Pattern::new(r"(?-u:\b)cat(?-u:\b)").is_ok());
+//! ```
+//!
+//! # Counterexamples
+//!
+//! Every example string a method returns is a *shortest* one in its region,
+//! measured in UTF-8 bytes. It may be the empty string. Among equally short
+//! strings, the most readable is chosen: strings are compared byte by byte,
+//! preferring lowercase ASCII letters, then uppercase letters, digits, space,
+//! other printable ASCII, non-ASCII bytes, `\t`, `\n`, and `\r`, and finally other
+//! control bytes. Results are deterministic.
+//!
+//! ```
+//! use replicant_regex::{Comparison, Pattern};
+//!
+//! let any = Pattern::new(".")?;
+//! let lower = Pattern::new("[a-z]")?;
+//! let Comparison::Different(example) = any.compare(&lower)? else { unreachable!() };
+//! assert_eq!(example.input, "A"); // not "\0", which is also one byte
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # Resource limits
+//!
+//! Comparison is exact, so some pairs of patterns are expensive: a pattern's
+//! automaton can be exponentially larger than the pattern, and a comparison
+//! may need to explore many pairs of states. Every resource has a limit, and
+//! exceeding one is reported as an error rather than a guess:
+//!
+//! - [`CompileOptions`] limits the memory used to compile a pattern, 10 MiB for
+//!   each stage by default, and returns [`CompileError`] when a limit is
+//!   exceeded.
+//! - [`CompareOptions`] limits the number of state pairs a comparison stores,
+//!   100,000 by default, and returns [`CompareError`] when it is exceeded.
+//!
+//! An error never means "no": it means the answer could not be determined
+//! within the limits. Raise or disable a limit to try again.
+//!
+//! [`DfaKind`] chooses how patterns are compiled. The default builds a full DFA,
+//! which matches and compares quickly. A lazy DFA builds only the states a
+//! comparison reaches, so patterns too large to compile fully can still be
+//! compared when they differ on a short input. Proving equivalence, or finding a
+//! long counterexample, still needs most of the states. [`DfaKind::Auto`] tries
+//! a full DFA and falls back to a lazy one; [`DfaKind::Lazy`] skips the full
+//! build.
+//!
+//! ```
+//! use replicant_regex::{CompileOptions, Comparison, Counterexample, DfaKind, Pattern, Side};
+//!
+//! // The full DFA for this pattern has about 2^21 states.
+//! let large = "(a|b)*a(a|b){20}";
+//! assert!(Pattern::new(large).is_err());
+//!
+//! let options = CompileOptions::new().dfa_kind(DfaKind::Lazy);
+//! let large = Pattern::with_options(large, &options)?;
+//! assert!(large.is_lazy());
+//! // The patterns differ on a one-character input, found after a few states.
+//! assert_eq!(
+//!     large.compare(&Pattern::new("c")?)?,
+//!     Comparison::Different(Counterexample {
+//!         input: "c".to_owned(),
+//!         matched_by: Side::Right,
+//!     }),
+//! );
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # Features
+//!
+//! - `cli` (default): builds the `vk` binary and enables its dependencies. The
+//!   library does not need it; depend on the crate with
+//!   `default-features = false` to leave it out.
+//!
+//! [README]: https://github.com/nextonesfaster/replicant#readme
+//! [Rust regex syntax]: https://docs.rs/regex/latest/regex/#syntax
+//! [`regex::Regex::is_match`]: https://docs.rs/regex/latest/regex/struct.Regex.html#method.is_match
 
 mod compare;
 
