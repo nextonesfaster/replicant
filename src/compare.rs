@@ -194,8 +194,9 @@ pub enum CompareError {
     /// A pattern compiled to a lazy DFA needed more states than its cache
     /// could hold.
     ///
-    /// Patterns fall back to a lazy DFA when their full DFA exceeds a
-    /// compilation size limit. Increasing
+    /// A pattern uses a lazy DFA with [`DfaKind::Lazy`](crate::DfaKind::Lazy),
+    /// or with [`DfaKind::Auto`](crate::DfaKind::Auto) when its full DFA
+    /// exceeds a compilation size limit. Increasing
     /// [`CompileOptions::dfa_size_limit`](crate::CompileOptions::dfa_size_limit)
     /// raises the cache limit.
     CacheLimitExceeded {

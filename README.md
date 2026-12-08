@@ -229,7 +229,7 @@ Add the library to a project with `cargo add replicant-regex`, or:
 
 ```toml
 [dependencies]
-replicant-regex = "0.1"
+replicant-regex = "0.2"
 ```
 
 The library depends only on `regex-automata` and `regex-syntax`. The CLI and its
