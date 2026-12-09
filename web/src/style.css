@@ -91,9 +91,12 @@ pre,
 
 .theme {
   display: flex;
+  gap: 2px;
   margin: 0;
-  padding: 0;
-  border: 0;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--raised);
 }
 
 .theme label {
@@ -109,25 +112,21 @@ pre,
 
 .theme span {
   display: block;
-  padding: 0.3rem 0.6rem;
-  border: 1px solid var(--border);
-  margin-left: -1px;
+  padding: 0.25rem 0.6rem;
+  border-radius: 5px;
+  color: var(--muted);
   cursor: pointer;
 }
 
-.theme label:first-of-type span {
-  margin-left: 0;
-  border-radius: 5px 0 0 5px;
+.theme span:hover {
+  color: var(--ink);
 }
 
-.theme label:last-of-type span {
-  border-radius: 0 5px 5px 0;
-}
-
+/* The selected option is a raised pill inside the track. */
 .theme input:checked + span {
-  position: relative;
-  background: var(--raised);
-  border-color: var(--muted);
+  background: light-dark(oklch(100% 0 0), oklch(34% 0.012 250));
+  color: var(--ink);
+  box-shadow: 0 1px 2px light-dark(oklch(0% 0 0 / 0.14), oklch(0% 0 0 / 0.5));
 }
 
 .theme input:focus-visible + span {
