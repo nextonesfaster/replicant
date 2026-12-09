@@ -1,0 +1,20 @@
+[package]
+name = "replicant-wasm"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+description = "WebAssembly bindings for the Replicant web interface"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+# `cdylib` for the browser build, `rlib` so the tests can link it natively.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+replicant-regex = { path = ".." }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+# Must match the installed wasm-bindgen CLI exactly; see web/README.md.
+wasm-bindgen = "=0.2.130"

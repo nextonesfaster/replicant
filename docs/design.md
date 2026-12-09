@@ -8,8 +8,9 @@ The repository is a Cargo workspace. The `replicant-regex` package at the root
 is the library and depends only on `regex-automata` and `regex-syntax`. The
 `replicant-cli` package in `cli/` builds `vk`, owns the argument-parsing and
 serialization dependencies (`clap`, `serde`, `serde_json`), and holds the CLI
-integration tests. `scripts/check` fails if the library gains a dependency on
-any of those crates.
+integration tests. The `replicant-wasm` package in `wasm/` wraps the library for
+the web interface in `web/`; it is not published. `scripts/check` fails if the
+library gains a dependency on any of the CLI's crates or on `wasm-bindgen`.
 
 The two packages are versioned independently, because their public interfaces
 differ. The library's is its Rust API; the CLI's is its flags, output, JSON
@@ -261,6 +262,38 @@ back. This search runs after the subset is proven, so if it exceeds a limit
 the result is still reported as a subset with exit status 0, and the addition
 is reported as unknown (`right_minus_left_error` in JSON). A failing check does
 not run it.
+
+## Web interface
+
+The web interface in `web/` runs the library in the browser as WebAssembly, so
+it needs no server and patterns never leave the page. GitHub Pages hosts the
+static build (`.github/workflows/pages.yml`).
+
+- **Bindings.** `replicant-wasm` exposes a `Session` that compiles both
+  patterns once, reports each pattern's compilation result and whether it
+  matches a test string, and runs one comparison mode. Requests and results
+  cross the boundary as JSON strings shaped like the CLI's `--json` output, so
+  the crate's logic is plain Rust that is tested natively. A passing subset
+  check reports what the right pattern adds, as the CLI does: a second search
+  with the patterns swapped, whose errors have their side swapped back and do
+  not undo the proven subset.
+- **Worker.** Comparisons run in a Web Worker so the page stays responsive. The
+  library has no cancellation, so the page cancels a comparison by terminating
+  the worker and starting another. The page compiles the WebAssembly module
+  once and sends it to each new worker, so a restart only instantiates it.
+- **Reuse.** The worker keeps the last session and outcome. A change to only the
+  test string reuses both, and does not cancel a running comparison: the page
+  queues it until the comparison finishes. Any other change cancels the
+  running comparison.
+- **Limits.** The interface shows the library's default limits, read from the
+  bindings rather than duplicated. WebAssembly here is 32-bit, so limits are at
+  most `u32::MAX` (4 GiB for sizes); the page rejects larger values.
+- **Size.** The `wasm-release` profile optimizes for size (`opt-level = "s"`,
+  LTO, one codegen unit, `panic = "abort"`). The module is about 980 KB, 290 KB
+  gzipped, mostly Unicode tables needed by `\w`, `\d`, and case-insensitive
+  matching.
+- **Sharing.** The page keeps its state in the URL fragment, writing only values
+  that differ from the defaults, so a link reproduces a comparison.
 
 ## Testing
 

@@ -26,3 +26,30 @@ jobs:
       - name: Test
         run: |
           cargo test --locked --workspace
+
+  web:
+    name: Web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup default stable
+      - name: Install wasm-bindgen
+        uses: taiki-e/install-action@v2
+        with:
+          # Must match the exact wasm-bindgen version in wasm/Cargo.toml.
+          tool: wasm-bindgen@0.2.130
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the web interface
+        working-directory: web
+        run: |
+          npm ci
+          npm run build

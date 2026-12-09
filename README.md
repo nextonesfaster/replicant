@@ -12,8 +12,11 @@ one pattern matches a subset of the other's strings, whether the two share any
 string, and show a shortest example of each difference. Answers are exact: they
 come from the patterns' automata, not from sampling inputs.
 
-Replicant is available as both:
+Replicant is available as:
 
+- **A web interface** at
+  [nextonesfaster.github.io/replicant](https://nextonesfaster.github.io/replicant/).
+  It runs in your browser; patterns are never sent anywhere.
 - **A command-line tool, `vk`,** in the
   [`replicant-cli`](https://crates.io/crates/replicant-cli) package. Install it
   with `cargo install --locked replicant-cli`; see [Usage](#usage).
@@ -272,6 +275,10 @@ The project is a Cargo workspace with two packages:
 | --- | --- | --- |
 | `replicant-regex` | `.` | The library |
 | `replicant-cli` | `cli/` | The `vk` binary and its tests |
+| `replicant-wasm` | `wasm/` | WebAssembly bindings for the web interface (not published) |
+
+The web interface itself is a TypeScript app in `web/`; see
+[`web/README.md`](web/README.md) to run it locally.
 
 To run every test in both packages:
 

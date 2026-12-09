@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      name="description"
+      content="Check whether two regular expressions match the same strings, and find a shortest string that tells them apart. Runs in your browser."
+    />
+    <title>Replicant: compare regular expressions</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <header class="masthead">
+      <h1>Replicant</h1>
+      <p class="tagline">
+        Compare two regular expressions by the strings they match, and find a shortest string that
+        tells them apart.
+      </p>
+      <nav class="links" aria-label="Project links">
+        <a href="https://github.com/nextonesfaster/replicant">GitHub</a>
+        <a href="https://crates.io/crates/replicant-cli">CLI</a>
+        <a href="https://docs.rs/replicant-regex">Library</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="patterns" aria-label="Patterns">
+        <div class="field">
+          <label for="left">Left</label>
+          <input id="left" class="pattern" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" />
+          <div id="left-status" class="pattern-status" aria-live="polite"></div>
+        </div>
+        <div class="field">
+          <label for="right">Right</label>
+          <input id="right" class="pattern" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" />
+          <div id="right-status" class="pattern-status" aria-live="polite"></div>
+        </div>
+      </section>
+
+      <fieldset class="modes">
+        <legend>Check</legend>
+        <label><input type="radio" name="mode" value="compare" /><span>Equivalence</span></label>
+        <label><input type="radio" name="mode" value="relation" /><span>Relation</span></label>
+        <label><input type="radio" name="mode" value="subset" /><span>Subset</span></label>
+        <label><input type="radio" name="mode" value="disjoint" /><span>Disjoint</span></label>
+      </fieldset>
+
+      <section class="result" aria-live="polite" aria-label="Result">
+        <div id="result"><p class="muted">Loading…</p></div>
+        <div class="progress" id="progress" hidden>
+          <span id="elapsed">Comparing…</span>
+          <button type="button" id="stop">Stop</button>
+        </div>
+      </section>
+
+      <section class="field test" aria-label="Test string">
+        <label for="test">Test string</label>
+        <input id="test" class="pattern" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Check whether each pattern matches this string" />
+      </section>
+
+      <details class="advanced">
+        <summary>Limits and engine</summary>
+        <p class="muted">
+          Exceeding a limit is reported as an error, never as a wrong answer. Sizes accept bytes or
+          units such as <code>64MiB</code>; use <code>none</code> to remove a limit.
+        </p>
+        <div class="grid">
+          <label>DFA
+            <select id="dfa">
+              <option value="auto">Auto: full, falling back to lazy</option>
+              <option value="full">Full only</option>
+              <option value="lazy">Lazy only</option>
+            </select>
+          </label>
+          <label>NFA size <input id="nfa_limit" type="text" spellcheck="false" /></label>
+          <label>DFA size <input id="dfa_limit" type="text" spellcheck="false" /></label>
+          <label>Determinization <input id="determinize_limit" type="text" spellcheck="false" /></label>
+          <label>State pairs <input id="state_limit" type="text" spellcheck="false" /></label>
+        </div>
+        <p id="limit-error" class="error" hidden></p>
+        <button type="button" id="reset">Reset to defaults</button>
+      </details>
+    </main>
+
+    <footer>
+      <p>
+        Patterns use <a href="https://docs.rs/regex/latest/regex/#syntax">Rust regex syntax</a> and
+        must match the <em>entire</em> string, like Python's <code>re.fullmatch</code>. Answers
+        are exact, not sampled. Counterexamples are shortest in UTF-8 bytes, preferring readable characters.
+        Everything runs in your browser; patterns are never sent anywhere.
+      </p>
+    </footer>
+
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>
