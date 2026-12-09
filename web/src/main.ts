@@ -447,25 +447,111 @@ $("reset").addEventListener("click", () => {
 
 // ---- Theme ---------------------------------------------------------------
 
-// `index.html` applies the saved theme before the first paint; this keeps the
-// picker in sync and saves changes. "auto" follows the system setting.
-const themeInputs = [...document.querySelectorAll<HTMLInputElement>('input[name="theme"]')];
-const currentTheme = document.documentElement.dataset.theme ?? "auto";
-for (const input of themeInputs) {
-  input.checked = input.value === currentTheme;
-  input.addEventListener("change", () => {
-    if (input.value === "auto") {
-      delete document.documentElement.dataset.theme;
-    } else {
-      document.documentElement.dataset.theme = input.value;
-    }
-    try {
-      if (input.value === "auto") localStorage.removeItem("theme");
-      else localStorage.setItem("theme", input.value);
-    } catch {
-      // Storage can be unavailable (e.g. blocked); the choice lasts until reload.
-    }
+// `index.html` applies the saved theme before the first paint. The menu
+// follows the WAI-ARIA menu button pattern: arrow keys move between options,
+// Escape closes it, and focus returns to the button.
+
+type Theme = "auto" | "light" | "dark";
+const THEME_NAMES: Record<Theme, string> = { auto: "System", light: "Light", dark: "Dark" };
+
+const themeButton = $<HTMLButtonElement>("theme-button");
+const themeMenu = $("theme-menu");
+const themeItems = [...themeMenu.querySelectorAll<HTMLButtonElement>("[data-theme-value]")];
+
+function showTheme(theme: Theme) {
+  for (const item of themeItems) {
+    item.setAttribute("aria-checked", String(item.dataset.themeValue === theme));
+  }
+  const icon = themeItems.find((item) => item.dataset.themeValue === theme)!.querySelector(".icon")!;
+  themeButton.replaceChildren(icon.cloneNode(true));
+  const label = `Theme: ${THEME_NAMES[theme]}`;
+  themeButton.setAttribute("aria-label", label);
+  themeButton.title = label;
+}
+
+function setTheme(theme: Theme) {
+  if (theme === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  try {
+    if (theme === "auto") localStorage.removeItem("theme");
+    else localStorage.setItem("theme", theme);
+  } catch {
+    // Storage can be unavailable (e.g. blocked); the choice lasts until reload.
+  }
+  showTheme(theme);
+}
+
+function openThemeMenu(focus: "checked" | "first" | "last" = "checked") {
+  themeMenu.hidden = false;
+  themeButton.setAttribute("aria-expanded", "true");
+  const target =
+    focus === "first"
+      ? themeItems[0]
+      : focus === "last"
+        ? themeItems[themeItems.length - 1]
+        : themeItems.find((item) => item.getAttribute("aria-checked") === "true");
+  target?.focus();
+}
+
+function closeThemeMenu(returnFocus: boolean) {
+  if (themeMenu.hidden) return;
+  themeMenu.hidden = true;
+  themeButton.setAttribute("aria-expanded", "false");
+  if (returnFocus) themeButton.focus();
+}
+
+themeButton.addEventListener("click", () => {
+  if (themeMenu.hidden) openThemeMenu();
+  else closeThemeMenu(false);
+});
+
+themeButton.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown") openThemeMenu("first");
+  else if (event.key === "ArrowUp") openThemeMenu("last");
+  else return;
+  event.preventDefault();
+});
+
+for (const item of themeItems) {
+  item.addEventListener("click", () => {
+    setTheme(item.dataset.themeValue as Theme);
+    closeThemeMenu(true);
   });
 }
+
+themeMenu.addEventListener("keydown", (event) => {
+  const index = themeItems.indexOf(document.activeElement as HTMLButtonElement);
+  const move = (to: number) => themeItems[(to + themeItems.length) % themeItems.length].focus();
+  switch (event.key) {
+    case "ArrowDown":
+      move(index + 1);
+      break;
+    case "ArrowUp":
+      move(index - 1);
+      break;
+    case "Home":
+      move(0);
+      break;
+    case "End":
+      move(themeItems.length - 1);
+      break;
+    case "Escape":
+      closeThemeMenu(true);
+      break;
+    case "Tab":
+      closeThemeMenu(false);
+      return;
+    default:
+      return;
+  }
+  event.preventDefault();
+});
+
+document.addEventListener("pointerdown", (event) => {
+  const target = event.target as Node;
+  if (!themeMenu.contains(target) && !themeButton.contains(target)) closeThemeMenu(false);
+});
+
+showTheme((document.documentElement.dataset.theme as Theme | undefined) ?? "auto");
 
 startWorker();

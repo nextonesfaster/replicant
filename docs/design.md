@@ -295,10 +295,12 @@ static build (`.github/workflows/pages.yml`).
 - **Sharing.** The page keeps its state in the URL fragment, writing only values
   that differ from the defaults, so a link reproduces a comparison.
 - **Theme.** Colours are declared once with CSS `light-dark()`, so the page
-  follows the system setting by default. The Auto, Light, and Dark picker sets
+  follows the system setting by default. A menu button (monitor, sun, or moon
+  icon for the current choice) offers System, Light, and Dark; it sets
   `color-scheme` through a `data-theme` attribute and saves the choice in
-  `localStorage`; the theme is a viewer preference, so it is not part of
-  shared links. An inline script in `index.html` applies the saved theme
+  `localStorage`. The menu follows the WAI-ARIA menu button pattern (arrow keys,
+  Home, End, Escape returning focus to the button). The theme is
+  a viewer preference, so it is not part of shared links. An inline script in `index.html` applies the saved theme
   before the first paint, avoiding a flash of the wrong theme.
 
 ## Testing

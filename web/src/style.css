@@ -89,49 +89,81 @@ pre,
   gap: 1rem;
 }
 
+.icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .theme {
-  display: flex;
-  gap: 2px;
-  margin: 0;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--raised);
-}
-
-.theme label {
   position: relative;
-  font-weight: 500;
-  font-size: 0.8rem;
 }
 
-.theme input {
-  position: absolute;
-  opacity: 0;
-}
-
-.theme span {
-  display: block;
-  padding: 0.25rem 0.6rem;
-  border-radius: 5px;
+.icon-button {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  min-height: 0;
+  padding: 0;
   color: var(--muted);
-  cursor: pointer;
 }
 
-.theme span:hover {
+.icon-button:hover,
+.icon-button[aria-expanded="true"] {
   color: var(--ink);
 }
 
-/* The selected option is a raised pill inside the track. */
-.theme input:checked + span {
-  background: light-dark(oklch(100% 0 0), oklch(34% 0.012 250));
-  color: var(--ink);
-  box-shadow: 0 1px 2px light-dark(oklch(0% 0 0 / 0.14), oklch(0% 0 0 / 0.5));
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 10;
+  min-width: 10rem;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: 0 6px 20px light-dark(oklch(0% 0 0 / 0.12), oklch(0% 0 0 / 0.5));
 }
 
-.theme input:focus-visible + span {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+.menu button {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  min-height: 2.25rem;
+  padding: 0.4rem 0.6rem;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 0.9rem;
+  text-align: left;
+}
+
+.menu button:hover,
+.menu button:focus-visible {
+  background: var(--raised);
+  outline: none;
+}
+
+.menu button[aria-checked="true"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.menu .check {
+  margin-left: auto;
+  visibility: hidden;
+}
+
+.menu button[aria-checked="true"] .check {
+  visibility: visible;
 }
 
 /* ---- Fields ---- */
@@ -427,9 +459,13 @@ footer {
 
 /* Larger tap targets on touch screens. */
 @media (pointer: coarse) {
-  .theme span {
+  .icon-button {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .menu button {
     min-height: 2.75rem;
-    padding: 0.7rem 0.8rem;
   }
 }
 
