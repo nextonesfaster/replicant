@@ -6,6 +6,7 @@
   --border: oklch(87% 0.008 250);
   --accent: oklch(52% 0.13 165);
   --yes: oklch(50% 0.13 155);
+  --info: oklch(50% 0.14 255);
   --no: oklch(53% 0.17 30);
   --error: oklch(52% 0.18 28);
   --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
@@ -22,6 +23,7 @@
     --border: oklch(34% 0.012 250);
     --accent: oklch(74% 0.12 165);
     --yes: oklch(76% 0.14 155);
+    --info: oklch(75% 0.11 255);
     --no: oklch(72% 0.15 35);
     --error: oklch(72% 0.15 28);
   }
@@ -245,6 +247,11 @@ p.error {
 
 .verdict.yes {
   color: var(--yes);
+}
+
+/* Relations that are neither a pass nor a failure. */
+.verdict.neutral {
+  color: var(--info);
 }
 
 .verdict.no {
