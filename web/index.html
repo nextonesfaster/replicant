@@ -9,6 +9,13 @@
       content="Check whether two regular expressions match the same strings, and find a shortest string that tells them apart. Runs in your browser."
     />
     <title>Replicant: compare regular expressions</title>
+    <script>
+      // Apply the saved theme before the first paint, to avoid a flash.
+      try {
+        const theme = localStorage.getItem("theme");
+        if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+      } catch {}
+    </script>
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
@@ -18,11 +25,18 @@
         Compare two regular expressions by the strings they match, and find a shortest string that
         tells them apart.
       </p>
-      <nav class="links" aria-label="Project links">
-        <a href="https://github.com/nextonesfaster/replicant">GitHub</a>
-        <a href="https://crates.io/crates/replicant-cli">CLI</a>
-        <a href="https://docs.rs/replicant-regex">Library</a>
-      </nav>
+      <div class="tools">
+        <nav class="links" aria-label="Project links">
+          <a href="https://github.com/nextonesfaster/replicant">GitHub</a>
+          <a href="https://crates.io/crates/replicant-cli">CLI</a>
+          <a href="https://docs.rs/replicant-regex">Library</a>
+        </nav>
+        <fieldset class="theme" aria-label="Theme">
+          <label><input type="radio" name="theme" value="auto" /><span>Auto</span></label>
+          <label><input type="radio" name="theme" value="light" /><span>Light</span></label>
+          <label><input type="radio" name="theme" value="dark" /><span>Dark</span></label>
+        </fieldset>
+      </div>
     </header>
 
     <main>

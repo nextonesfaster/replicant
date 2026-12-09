@@ -294,6 +294,12 @@ static build (`.github/workflows/pages.yml`).
   matching.
 - **Sharing.** The page keeps its state in the URL fragment, writing only values
   that differ from the defaults, so a link reproduces a comparison.
+- **Theme.** Colours are declared once with CSS `light-dark()`, so the page
+  follows the system setting by default. The Auto, Light, and Dark picker sets
+  `color-scheme` through a `data-theme` attribute and saves the choice in
+  `localStorage`; the theme is a viewer preference, so it is not part of
+  shared links. An inline script in `index.html` applies the saved theme
+  before the first paint, avoiding a flash of the wrong theme.
 
 ## Testing
 

@@ -445,4 +445,27 @@ $("reset").addEventListener("click", () => {
   onInput();
 });
 
+// ---- Theme ---------------------------------------------------------------
+
+// `index.html` applies the saved theme before the first paint; this keeps the
+// picker in sync and saves changes. "auto" follows the system setting.
+const themeInputs = [...document.querySelectorAll<HTMLInputElement>('input[name="theme"]')];
+const currentTheme = document.documentElement.dataset.theme ?? "auto";
+for (const input of themeInputs) {
+  input.checked = input.value === currentTheme;
+  input.addEventListener("change", () => {
+    if (input.value === "auto") {
+      delete document.documentElement.dataset.theme;
+    } else {
+      document.documentElement.dataset.theme = input.value;
+    }
+    try {
+      if (input.value === "auto") localStorage.removeItem("theme");
+      else localStorage.setItem("theme", input.value);
+    } catch {
+      // Storage can be unavailable (e.g. blocked); the choice lasts until reload.
+    }
+  });
+}
+
 startWorker();
