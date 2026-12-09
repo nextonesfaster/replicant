@@ -1,5 +1,5 @@
 [workspace]
-members = ["cli"]
+members = ["cli", "wasm"]
 
 [workspace.package]
 edition = "2024"
@@ -33,3 +33,11 @@ regex-syntax = "0.8.12"
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 regex = "1.13.2"
+
+# Size-optimized build for the web interface (`wasm/`).
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

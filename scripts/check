@@ -7,9 +7,9 @@ cargo fmt --all -- --check
 cargo check --locked --workspace --all-targets
 cargo clippy --locked --workspace --all-targets -- -D warnings
 
-# The library must stay free of the CLI's dependencies.
+# The library must stay free of the CLI's and web interface's dependencies.
 if cargo tree --locked -p replicant-regex -e normal --prefix none |
-    grep -Eq '^(clap|serde|serde_json) '; then
+    grep -Eq '^(clap|serde|serde_json|wasm-bindgen) '; then
     echo "replicant-regex must not depend on CLI crates" >&2
     exit 1
 fi
